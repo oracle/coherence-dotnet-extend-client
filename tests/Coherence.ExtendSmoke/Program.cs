@@ -8,7 +8,7 @@ using Tangosol.Net;
 using Tangosol.Run.Xml;
 
 using var config = new StringReader("""
-    <cache-config>
+    <cache-config xmlns="http://schemas.tangosol.com/cache">
       <caching-scheme-mapping>
         <cache-mapping>
           <cache-name>*</cache-name>
