@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<security-config xmlns="http://xmlns.oracle.com/coherence/coherence-security-config" version="1.0">
+  <allowed-classes>
+    <class name="examples.AirDealComparator" executable="true"/>
+    <class name="examples.EmptyInvocable" executable="true"/>
+    <class name="examples.IntegerComparator" executable="true"/>
+    <class name="examples.KAFValidationInvocable" executable="true"/>
+    <class name="examples.MBeanInvocable" executable="true"/>
+    <class name="examples.POFObjectInvocable" executable="true"/>
+    <class name="examples.ProcessorPrintUUIDTimestamp" executable="true"/>
+    <class name="examples.ProxyStopInvocable" executable="true"/>
+    <class name="examples.SimpleAddressComparator" executable="true"/>
+    <class name="examples.SimplePersonMapTrigger" executable="true"/>
+    <class name="examples.SlowAggregator" executable="true"/>
+    <class name="examples.SlowProcessor" executable="true"/>
+    <class name="examples.TestEntryProcessor" executable="true"/>
+    <class name="examples.pof.FilterFetcher" executable="true"/>
+  </allowed-classes>
+</security-config>

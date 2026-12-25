@@ -18,7 +18,7 @@ on:
   pull_request:
     types:
       - opened
-      - committed
+      - synchronize
     branches:
     - main
     - '*'
@@ -34,15 +34,15 @@ jobs:
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v3
+      uses: actions/checkout@v7
 
       # Set up .NET versions
     - name: Set up dotnet
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: |
-          6.x
-          8.x
+          10.x
+          11.x
 
     # Clean
     - name: Clean
@@ -61,26 +61,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        coherence_version: [14.1.1-0-22, 22.06.13, 14.1.2-0-3, 25.03.2]
+        coherence_version: [14.1.1-0-29, 22.06.20, 14.1.2-0-10, '26.10', 27.01-SNAPSHOT]
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v3
+      uses: actions/checkout@v7
 
     # Set up .NET versions
     - name: Set up dotnet
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: |
-          6.x
-          8.x
+          10.x
+          11.x
 
-    # Set up Java 17
+    # Coherence CE mainline requires Java 21.
     - name: Set up JDK
-      uses: actions/setup-java@v3
+      uses: actions/setup-java@v6
       with:
         distribution: 'oracle'
-        java-version: '17'
+        java-version: '21'
 
     # Build
     - name: Build
@@ -92,7 +92,7 @@ jobs:
     - name: Build test server
       run: |
         pushd tests/test-server
-        mvn --batch-mode -e clean install -s .mvn/settings.xml -Drevision=${{ matrix.coherence_version }} -Dcoherence.groupid=com.oracle.coherence.ce -Dmain=com.tangosol.net.DefaultCacheServer
+        mvn --batch-mode -e -U clean install -s .mvn/settings.xml -Drevision=${{ matrix.coherence_version }} -Dcoherence.groupid=com.oracle.coherence.ce -Dmain=com.tangosol.net.DefaultCacheServer
         popd
 
     # Start test server
@@ -111,18 +111,16 @@ jobs:
         sleep 30
         popd
 
-    # Run Tests with .net 6
-    - name: Run Tests
-      run: dotnet test --framework net6.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore
+    - name: Run .NET 10 tests
+      run: dotnet test --framework net10.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore
 
-    # Run Tests with .net 8
-    - name: Run Tests 8
-      run: dotnet test --framework net8.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore
+    - name: Run .NET 11 tests
+      run: dotnet test --framework net11.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore
 
     # Capture server log for diagnosing failures
     - name: Capture test logs
       if: ${{ always() }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: build-output-${{ matrix.coherence_version }}
         path: |

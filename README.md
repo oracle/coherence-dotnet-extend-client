@@ -67,17 +67,15 @@ See the [documentation](#documentation) for details on building Coherence applic
 
 ### Prerequisites and Dependencies
 
-1. Microsoft .NET 6.0 or higher runtime and SDK
-2. Microsoft Visual Studio 2022+, or Visual Studio Code with the NET plugin installed is required to build
+Install the .NET 11 SDK to build the solution. Testing both targets requires the .NET 10 and .NET 11 ASP.NET Core runtimes. The .NET 10 and .NET 11 SDKs include their respective runtimes.
 
 The Coherence for .NET also depends on [docfx](https://dotnet.github.io/docfx/) to build documentation.
 
 The following additional dependencies are required for testing:
-1. Java 17 or later
+1. Java 21 or later for the Coherence CE mainline test server
+2. Maven 3.9 or later
 
-To build Coherence for .NET, you must run the dotnet build utility, passing in the desired target that you would like to execute.
-Using .NET 6, the output from the build is located in the `src/<project>/bin/<Debug|Release>/net6.0` subdirectory.
-Using .NET 8, the output from the build is located in the `src/<project>/bin/<Debug|Release>/net8.0` subdirectory.
+The solution builds both `net10.0` and `net11.0`. The client libraries write their assemblies to `src/<project>/bin/<Debug|Release>/<target-framework>`.
 
 To build Coherence clone this repository and run the following commands:
 
@@ -85,21 +83,11 @@ For debug build run:
 ```
 dotnet build
 ```
-The resulting files:
-
-`src/Coherence/bin/Debug/net6.0/Coherence.dll`
-`src/Coherence.SessionStore/bin/Debug/net6.0/Coherence.SessionStore.dll`
-
 For release build run:
 ```
 dotnet build --configuration Release
 ```
-The resulting files:
-
-`src/Coherence/bin/Release/net6.0/Coherence.dll`
-`src/Coherence.SessionStore/bin/Release/net6.0/Coherence.SessionStore.dll`
-
-`src/Coherence/bin/Release/Coherence.14.1.2.nupkg` - nuget package
+The Release build also writes the client NuGet package to `src/Coherence/bin/Release/`.
 
 To clean all build artifacts from your build system, run the following
 command:
@@ -116,16 +104,10 @@ The following example illustrates starting a storage enabled Coherence server, f
 ```
 dotnet new console --name "HelloCoherence"
 ```
-1. Add the following references to the HelloCoherence.csproj (provide the Coherence.dll location in the `<HintPath>`):
+1. Add a reference to the client project so `dotnet restore` resolves its dependencies. Adjust the path to match your checkout.
 ```
   <ItemGroup>
-    <Reference Include="Coherence, Version=14.1.2.0, Culture=neutral, PublicKeyToken=0ada89708fdf1f9a, processorArchitecture=MSIL">
-      <HintPath>Coherence.dll</HintPath>
-    </Reference>
-    <PackageReference Include="Common.Logging" Version="3.4.1" />
-    <PackageReference Include="Microsoft.Extensions.Configuration" Version="6.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="6.0.0" />
-    <PackageReference Include="System.Configuration.ConfigurationManager" Version="6.0.1" />
+    <ProjectReference Include="../coherence-dotnet-extend-client/src/Coherence/Coherence.csproj" />
   </ItemGroup>
 ```
 Also include any Coherence configuration files you may have.
@@ -365,14 +347,16 @@ Map (welcomes): bye
 
 ### <a name="testing"></a>Testing
 
-To run Coherence for .NET test suite, first you must run a Coherence server. Go to tests/test-server folder and start server:
+Build the test server from `tests/test-server` using Java 21.
 
 ```
 cd tests/test-server
-mvn clean package -Dcoherence.groupid=com.oracle.coherence.ce -Drevision=24.09 && mvn exec:exec -Dcoherence.groupid=com.oracle.coherence.ce -Drevision=24.09 -Dmain=com.tangosol.net.Coherence
+mvn -U clean package
 ```
 
-To run the test suite (excluding ASP.NET session tests that require the commercial edition of Coherence), use the following command:
+The test server defaults to Coherence CE `27.01-SNAPSHOT`. Start both proxy members from `tests/test-server` using the launch commands in the [CI workflow](.github/workflows/build.yml). Use the same `-Drevision` for the build and both members when testing a different version.
+
+From the repository root, run the suite for both .NET targets. The filter excludes ASP.NET session tests that require the commercial edition of Coherence.
 
 ```
 dotnet test --filter FullyQualifiedName\!~Tangosol.Web

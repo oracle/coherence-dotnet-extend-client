@@ -277,11 +277,14 @@ namespace Tangosol.Net
                                     Enum.Parse(typeof(X509KeyStorageFlags), xmlStore.GetString(), true);
                             }
 
+                            // Preserve the configured certificate file format autodetection.
+#pragma warning disable SYSLIB0057
                             certificateCollection.Add(
                                     new X509Certificate2(
                                             element.GetElement("url").GetString(),
                                             element.GetElement("password").GetString(),
                                             storeFlags));
+#pragma warning restore SYSLIB0057
 
                             element.GetElement("password").SetString(null);
                         }

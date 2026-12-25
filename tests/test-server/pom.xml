@@ -20,9 +20,10 @@
     <maven.compiler.release>11</maven.compiler.release>
     <maven.compiler.source>${maven.compiler.release}</maven.compiler.source>
     <maven.compiler.target>${maven.compiler.release}</maven.compiler.target>
-    <maven.compiler.version>3.8.1</maven.compiler.version>
+    <maven.compiler.version>3.16.0</maven.compiler.version>
 
-    <coherence.groupid>com.oracle.coherence</coherence.groupid>
+    <revision>27.01-SNAPSHOT</revision>
+    <coherence.groupid>com.oracle.coherence.ce</coherence.groupid>
     <coherence.version>${project.version}</coherence.version>
   </properties>
 
@@ -33,6 +34,19 @@
       <version>${coherence.version}</version>
     </dependency>
   </dependencies>
+
+  <repositories>
+    <repository>
+      <id>central-snapshots</id>
+      <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+      <releases>
+        <enabled>false</enabled>
+      </releases>
+      <snapshots>
+        <enabled>true</enabled>
+      </snapshots>
+    </repository>
+  </repositories>
 
   <build>
     <plugins>
@@ -45,7 +59,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.0.0</version>
+        <version>3.8.0</version>
         <configuration>
           <executable>java</executable>
           <arguments>

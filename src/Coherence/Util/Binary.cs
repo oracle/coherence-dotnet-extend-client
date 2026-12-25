@@ -134,6 +134,9 @@ namespace Tangosol.Util
         /// <exception cref="ArgumentOutOfRangeException">
         /// If <paramref name="cb"/> is negative.
         /// </exception>
+        /// <exception cref="EndOfStreamException">
+        /// If the Stream ends before <paramref name="cb"/> bytes are read.
+        /// </exception>
         public Binary(Stream stream, int cb)
         {
             if (cb < 0)
@@ -141,7 +144,7 @@ namespace Tangosol.Util
                 throw new ArgumentOutOfRangeException("cb=" + cb);
             }
             byte[] ab = new byte[cb];
-            stream.Read(ab, 0, cb);
+            stream.ReadExactly(ab, 0, cb);
             m_ab = ab;
             m_cb = cb;
         }

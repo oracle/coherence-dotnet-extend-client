@@ -12,7 +12,7 @@
       <repositories>
         <repository>
           <id>central</id>
-          <url>https://repo1.maven.org/maven2/</url>
+          <url>https://repo.maven.apache.org/maven2/</url>
           <releases>
             <enabled>true</enabled>
           </releases>
@@ -20,19 +20,11 @@
             <enabled>false</enabled>
           </snapshots>
         </repository>
-        <repository>
-          <id>jcenter.bintray.com</id>
-          <url>https://jcenter.bintray.com</url>
-        </repository>
-        <repository>
-          <id>jfrog-snapshots</id>
-          <url>https://oss.jfrog.org/oss-snapshot-local</url>
-        </repository>
       </repositories>
       <pluginRepositories>
         <pluginRepository>
           <id>central</id>
-          <url>https://repo1.maven.org/maven2/</url>
+          <url>https://repo.maven.apache.org/maven2/</url>
           <releases>
             <enabled>true</enabled>
           </releases>
