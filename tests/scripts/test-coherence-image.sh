@@ -25,7 +25,15 @@ if ! docker pull "$image"; then
     exit 1
 fi
 
+# The 14.1.1 image's server-cache-config.xml fixes the proxy serializer to Java.
+# Its bundled default cache configuration lets the proxy use POF.
+cache_config=()
+if [[ "$image" == *:14.1.1-0-* ]]; then
+    cache_config=(-e COHERENCE_CACHECONFIG=coherence-cache-config.xml)
+fi
+
 container=$(docker run --pull never --detach --network host \
+    "${cache_config[@]}" \
     -e COHERENCE_CLUSTER=coherence-dotnet-smoke \
     -e COHERENCE_LOCALHOST=127.0.0.1 \
     -e COHERENCE_WKA=127.0.0.1 \
