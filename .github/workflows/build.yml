@@ -112,16 +112,19 @@ jobs:
         popd
 
     - name: Run .NET 10 tests
-      run: dotnet test --framework net10.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore
+      id: net10
+      run: dotnet test --framework net10.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore --logger 'trx;LogFileName=net10.0.trx'
 
     - name: Run .NET 11 tests
-      run: dotnet test --framework net11.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore
+      if: ${{ !cancelled() && (steps.net10.outcome == 'success' || steps.net10.outcome == 'failure') }}
+      run: dotnet test --framework net11.0 --filter FullyQualifiedName\!~Tangosol.Web --configuration Release --no-restore --logger 'trx;LogFileName=net11.0.trx'
 
     # Capture server log for diagnosing failures
-    - name: Capture test logs
+    - name: Capture test logs and reports
       if: ${{ always() }}
       uses: actions/upload-artifact@v7
       with:
         name: build-output-${{ matrix.coherence_version }}
         path: |
           tests/**/*.log
+          tests/**/TestResults/*.trx
