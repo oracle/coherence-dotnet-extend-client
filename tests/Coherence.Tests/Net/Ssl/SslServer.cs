@@ -41,7 +41,7 @@ namespace Tangosol.Net.Ssl
 
         public static X509Certificate LoadCertificate(string path)
         {
-            return new X509Certificate2(path, "password");
+            return X509CertificateLoader.LoadPkcs12FromFile(path, "password");
         }
 
         public SslServer()

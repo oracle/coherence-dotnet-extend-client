@@ -220,7 +220,7 @@
             }
             "{1FB2D0AE-D3B9-43D4-B9DD-F88EC61E35DE}:_3023BE2696834E66B0B53990D95972B5"
             {
-            "SourcePath" = "8:..\\..\\src\\Coherence\\bin\\release\\net6.0\\Coherence.pdb"
+            "SourcePath" = "8:..\\..\\src\\Coherence\\bin\\Release\\net10.0\\Coherence.pdb"
             "TargetName" = "8:Coherence.pdb"
             "Tag" = "8:"
             "Folder" = "8:_B1FDF32F02EA4B1D8E3FF88168EEE7FA"
@@ -420,7 +420,7 @@
             }
             "{1FB2D0AE-D3B9-43D4-B9DD-F88EC61E35DE}:_D826108A700A4041956F57A5B2CA6445"
             {
-            "SourcePath" = "8:..\\..\\src\\Coherence\\bin\\release\\net6.0\\Coherence.xml"
+            "SourcePath" = "8:..\\..\\src\\Coherence\\bin\\Release\\net10.0\\Coherence.xml"
             "TargetName" = "8:Coherence.xml"
             "Tag" = "8:"
             "Folder" = "8:_B1FDF32F02EA4B1D8E3FF88168EEE7FA"
@@ -511,7 +511,7 @@
                     "Attributes" = "3:512"
                     }
                 }
-            "SourcePath" = "8:..\\..\\src\\Coherence\\bin\\release\\net6.0\\Coherence.dll"
+            "SourcePath" = "8:..\\..\\src\\Coherence\\bin\\Release\\net10.0\\Coherence.dll"
             "TargetName" = "8:"
             "Tag" = "8:"
             "Folder" = "8:_B1FDF32F02EA4B1D8E3FF88168EEE7FA"

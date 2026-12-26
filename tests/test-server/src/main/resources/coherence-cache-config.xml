@@ -126,6 +126,9 @@
         <cache-service-proxy>
           <lock-enabled>true</lock-enabled>
         </cache-service-proxy>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
       </proxy-config>
       <autostart>true</autostart>
     </proxy-scheme>
@@ -193,7 +196,12 @@
     <proxy-scheme>
       <service-name>ExtendTcpProxyServiceEphermeral</service-name>
       <acceptor-config>
-        <tcp-acceptor/>
+        <tcp-acceptor>
+          <local-address>
+            <address system-property="tangosol.coherence.proxy.address">127.0.0.1</address>
+            <port>0</port>
+          </local-address>
+        </tcp-acceptor>
         <serializer>
           <instance>
             <class-name>com.tangosol.io.pof.ConfigurablePofContext</class-name>
@@ -210,6 +218,9 @@
         <cache-service-proxy>
           <lock-enabled>true</lock-enabled>
         </cache-service-proxy>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
       </proxy-config>
       <autostart>true</autostart>
     </proxy-scheme>
@@ -250,6 +261,9 @@
         <cache-service-proxy>
           <lock-enabled>true</lock-enabled>
         </cache-service-proxy>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
       </proxy-config>
       <autostart>true</autostart>
     </proxy-scheme>
@@ -302,6 +316,11 @@
           </instance>
         </serializer>
       </acceptor-config>
+      <proxy-config>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
+      </proxy-config>
       <autostart>true</autostart>
     </proxy-scheme>
 
@@ -339,6 +358,11 @@
           </instance>
         </serializer>
       </acceptor-config>
+      <proxy-config>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
+      </proxy-config>
       <load-balancer>client</load-balancer>
       <autostart>true</autostart>
     </proxy-scheme>
@@ -379,6 +403,11 @@
           </instance>
         </serializer>
       </acceptor-config>
+      <proxy-config>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
+      </proxy-config>
       <autostart>true</autostart>
     </proxy-scheme>
     
@@ -422,6 +451,11 @@
           </instance>
         </serializer>
       </acceptor-config>
+      <proxy-config>
+        <invocation-service-proxy>
+          <enabled>true</enabled>
+        </invocation-service-proxy>
+      </proxy-config>
       <load-balancer>client</load-balancer>
       <autostart>true</autostart>
     </proxy-scheme>

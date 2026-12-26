@@ -7,7 +7,6 @@
 using System;
 using System.Collections.Specialized;
 using System.IO;
-using System.Security.Principal;
 
 using NUnit.Framework;
 
@@ -111,7 +110,7 @@ namespace Tangosol.Net.Messaging.Impl.CacheService {
             Uri uri = new Uri(response);
             Assert.IsNotNull(uri);
 
-            IChannel namedCacheChannel = conn.AcceptChannel(uri, null, new GenericPrincipal(new GenericIdentity("test"), null));
+            IChannel namedCacheChannel = conn.AcceptChannel(uri, null, null);
             Assert.IsNotNull(namedCacheChannel);
 
             string channelUri = "channel:" + namedCacheChannel.Id + "#NamedCacheProtocol";

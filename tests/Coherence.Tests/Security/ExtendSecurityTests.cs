@@ -12,6 +12,7 @@ using NUnit.Framework;
 using Tangosol.Net;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
+using Tangosol.Net.Security;
 using Tangosol.Net.Security.Impl;
 
 namespace Tangosol.Security
@@ -172,41 +173,9 @@ namespace Tangosol.Security
         [Category("Security")]
         public void TestIdentityServiceScoping()
         {
-            string name = "CN=Manager,OU=MyUnit";
-            IIdentity identity = new GenericIdentity(name, "POF");
-            IPrincipal principalNew = new GenericPrincipal(identity, null);
-            IPrincipal principalOld = Thread.CurrentPrincipal;
-            IService service00;
-
-            Thread.CurrentPrincipal = principalNew;
-            try
-            {
-                service00 = CacheFactory.GetService("RemoteInvocationService");
-                Assert.IsNotNull(service00);
-            }
-            finally
-            {
-                Thread.CurrentPrincipal = principalOld;
-            }
-
-            IService service01;
-
-            name = "CN=Admin,OU=MyUnit";
-            identity = new GenericIdentity(name, "POF");
-            principalNew = new GenericPrincipal(identity, null);
-            principalOld = Thread.CurrentPrincipal;
-
-            Thread.CurrentPrincipal = principalNew;
-            try
-            {
-                service01 = CacheFactory.GetService("RemoteInvocationService");
-                Assert.IsNotNull(service01);
-            }
-            finally
-            {
-                Thread.CurrentPrincipal = principalOld;
-            }
-            Assert.AreNotEqual(service00, service01);
+            var manager = new GenericPrincipal(new GenericIdentity("CN=Manager,OU=MyUnit", "POF"), null);
+            var admin = new GenericPrincipal(new GenericIdentity("CN=Admin,OU=MyUnit", "POF"), null);
+            AssertInvocationServiceScope(manager, admin);
         }
 
         [Test]
@@ -354,42 +323,50 @@ namespace Tangosol.Security
         [Category("Security")]
         public void TestSimpleIdentityServiceScoping()
         {
-            string name             = "CN=Manager,OU=MyUnit";
-            IIdentity identity      = new GenericIdentity(name, "POF");
-            IPrincipal principalNew = new SimplePrincipal(identity, null);
-            IPrincipal principalOld = Thread.CurrentPrincipal;
-            IService service00;
-
-            Thread.CurrentPrincipal = principalNew;
-            try
-            {
-                service00 = CacheFactory.GetService("RemoteInvocationService");
-                Assert.IsNotNull(service00);
-            }
-            finally
-            {
-                Thread.CurrentPrincipal = principalOld;
-            }
-
-            IService service01;
-
-            name         = "CN=Admin,OU=MyUnit";
-            identity     = new GenericIdentity(name, "POF");
-            principalNew = new SimplePrincipal(identity, null);
-            principalOld = Thread.CurrentPrincipal;
-
-            Thread.CurrentPrincipal = principalNew;
-            try
-            {
-                service01 = CacheFactory.GetService("RemoteInvocationService");
-                Assert.IsNotNull(service01);
-            }
-            finally
-            {
-                Thread.CurrentPrincipal = principalOld;
-            }
-            Assert.AreNotEqual(service00, service01);
+            var manager = new SimplePrincipal(new GenericIdentity("CN=Manager,OU=MyUnit", "POF"), null);
+            var admin = new SimplePrincipal(new GenericIdentity("CN=Admin,OU=MyUnit", "POF"), null);
+            AssertInvocationServiceScope(manager, admin);
         }
 
+        private static void AssertInvocationServiceScope(IPrincipal firstPrincipal, IPrincipal secondPrincipal)
+        {
+            var factory = new DefaultConfigurableCacheFactory(CacheFactory.ConfigurableCacheFactory.Config)
+            {
+                OperationalContext = new ServiceScopingOperationalContext()
+            };
+            IPrincipal originalPrincipal = Thread.CurrentPrincipal;
+
+            try
+            {
+                Thread.CurrentPrincipal = firstPrincipal;
+                IService firstService = factory.EnsureService("RemoteInvocationService");
+                Assert.IsNotNull(firstService);
+
+                Thread.CurrentPrincipal = secondPrincipal;
+                IService secondService = factory.EnsureService("RemoteInvocationService");
+                Assert.IsNotNull(secondService);
+
+                Assert.AreNotEqual(firstService, secondService);
+            }
+            finally
+            {
+                Thread.CurrentPrincipal = originalPrincipal;
+                factory.Shutdown();
+            }
+        }
+
+        private sealed class ServiceScopingOperationalContext : DefaultOperationalContext
+        {
+            public override IIdentityTransformer IdentityTransformer { get; } = new AnonymousIdentityTransformer();
+        }
+
+        private sealed class AnonymousIdentityTransformer : IIdentityTransformer
+        {
+            public object TransformIdentity(IPrincipal principal, IService service)
+            {
+                // Scoping uses the client principal. The test proxy accepts anonymous connections.
+                return null;
+            }
+        }
     }
 }

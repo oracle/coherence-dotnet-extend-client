@@ -51,7 +51,7 @@ namespace Tangosol.Net
             Assert.That(queryCache.CacheListener,     Is.Null);
             Assert.That(queryCache.Transformer,       Is.Null);
             Assert.That(queryCache.ReconnectInterval, Is.EqualTo(0L));
-            Assert.That(queryCache.CacheNameSupplier, Is.Null);
+            Assert.IsNull(queryCache.CacheNameSupplier);
             Assert.That(queryCache.CacheValues,       Is.False);
         }
 
@@ -69,7 +69,7 @@ namespace Tangosol.Net
             Assert.That(queryCache.CacheListener,     Is.Null);
             Assert.That(queryCache.Transformer,       Is.Null);
             Assert.That(queryCache.ReconnectInterval, Is.EqualTo(0L));
-            Assert.That(queryCache.CacheNameSupplier, Is.Null);
+            Assert.IsNull(queryCache.CacheNameSupplier);
             Assert.That(queryCache.CacheValues,       Is.False);
         }
 

@@ -6,7 +6,7 @@ G31692-01
 
 September 2025
 
-This is documentation for the .NET 6.0 or later implementation of Oracle Coherence Client for .NET.
+This is documentation for Oracle Coherence Client for .NET, which targets .NET 10 and .NET 11.
 
 ### [API Documentation](api/)
 

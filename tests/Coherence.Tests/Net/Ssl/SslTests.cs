@@ -107,7 +107,7 @@ namespace Tangosol.Net.Ssl
                         };
             try
             {
-                client.AppendCertificate(new X509Certificate2(CLIENT_CERT, CLIENT_CERT_PASSWORD));
+                client.AppendCertificate(X509CertificateLoader.LoadPkcs12FromFile(CLIENT_CERT, CLIENT_CERT_PASSWORD));
                 client.Connect();
 
                 var echo = client.Echo("Hello World");
