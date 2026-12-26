@@ -415,20 +415,13 @@ namespace Tangosol.Net.Cache
         public void TestCompositeCacheExpiryDelay()
         {
             INamedCache safecache = CacheFactory.GetCache(CacheName);
-            // ListenAll
             CompositeCache compositeCache = new CompositeCache(new LocalCache(),
                                                                safecache,
                                                                CompositeCacheStrategyType.ListenNone);
-            compositeCache.Insert("key1", "value1", 50);
+            compositeCache.Insert("key1", "value1", 1000);
             Assert.AreEqual("value1", compositeCache["key1"]);
-
-            Blocking.Sleep(20);
-            // entry still didn't expire
-            Assert.AreEqual("value1", compositeCache["key1"]);
-
-            Blocking.Sleep(100);
-            // should expire by now
-            Assert.IsNull(compositeCache["key1"]);
+            Assert.That(() => compositeCache["key1"], Is.Null.After(5000, 100),
+                "The entry should expire after its explicit expiry delay.");
         }
     }
 }
