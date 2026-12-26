@@ -112,7 +112,8 @@ jobs:
 
     - name: Trust the TLS fixture certificate on Windows
       if: runner.os == 'Windows'
-      run: certutil.exe -user -f -addstore Root tests/Coherence.Tests/Config/testcert.cer
+      timeout-minutes: 1
+      run: Import-Certificate -FilePath tests/Coherence.Tests/Config/testcert.cer -CertStoreLocation Cert:\LocalMachine\Root
 
     - name: Start both test servers and wait for their proxies
       shell: pwsh
