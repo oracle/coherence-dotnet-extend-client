@@ -354,9 +354,9 @@ cd tests/test-server
 mvn -U clean package
 ```
 
-The test server defaults to Coherence CE `27.01-SNAPSHOT`. Start both proxy members from `tests/test-server` using the launch commands in the [CI workflow](.github/workflows/build.yml). Use the same `-Drevision` for the build and both members when testing a different version.
+The test server defaults to Coherence CE `27.01-SNAPSHOT`. Pass `-Drevision=<version>` to use another release. The [CI workflow](.github/workflows/build.yml) builds the fixture classpath and starts both proxy members with `tests/scripts/start-coherence-fixture.py`.
 
-CI resolves the latest stable patch of each supported Coherence CE line from Maven Central and adds `27.01-SNAPSHOT`. It runs both .NET suites against the two-server fixture and checks basic Extend cache operations against the matching official OCIR image.
+CI resolves the latest stable patch of each supported Coherence CE line from Maven Central and adds `27.01-SNAPSHOT`. It runs the .NET 10 and .NET 11 integration suites against the two-server fixture on Ubuntu, Windows, and macOS for every selected release. It also checks basic Extend cache operations against each official OCIR image on Linux.
 
 From the repository root, run the suite for both .NET targets. The filter excludes ASP.NET session tests that require the commercial edition of Coherence.
 
