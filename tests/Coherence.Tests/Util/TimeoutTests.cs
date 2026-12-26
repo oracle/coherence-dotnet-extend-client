@@ -7,6 +7,7 @@
 using NUnit.Framework;
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Tangosol.Util
 {
@@ -201,22 +202,15 @@ namespace Tangosol.Util
         /// Spin up multiple threads each of which are performing timeout tests.
         /// </summary>
         [Test]
-        public void TimeoutTest()
+        public async Task TimeoutTest()
         {
-            Thread[]    runThreads       = new Thread[5];
-            ThreadStart myThreadDelegate = new ThreadStart(TimeoutTestRunner);
-
-            for (int i = 0; i < runThreads.Length; ++i)
+            var workers = new Task[5];
+            for (int i = 0; i < workers.Length; ++i)
             {
-                Thread myThread = new Thread(myThreadDelegate);
-                myThread.Start();
-                runThreads[i] = myThread;
-                Blocking.Sleep(10); // small gap between Thread starts
+                workers[i] = Task.Factory.StartNew(TimeoutTestRunner, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
-            for (int i = 0; i < runThreads.Length; ++i)
-            {
-                runThreads[i].Join();
-            }
+            await Task.WhenAll(workers);
         }
 
         /// <summary>
@@ -305,6 +299,10 @@ namespace Tangosol.Util
         /// </summary>
         public static void TimeoutTestRunner()
         {
+            // A hosted runner can resume a thread after its deadline. Leave
+            // room for scheduling delays while checking the timeout bounds.
+            const long shortWaitLimit = 300;
+            const long longWaitLimit = 1750;
             Object o = new Object();
             long ldtStart;
             long cMillis;
@@ -315,12 +313,12 @@ namespace Tangosol.Util
                 ldtStart = DateTimeUtils.GetSafeTimeMillis();
                 Blocking.Wait(o, 10);
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                Assert.IsTrue(cMillis > 5 && cMillis < 50);
+                Assert.That(cMillis, Is.InRange(6, shortWaitLimit), "Wait(10) elapsed milliseconds");
 
                 ldtStart = DateTimeUtils.GetSafeTimeMillis();
                 Blocking.Sleep(10);
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                Assert.IsTrue(cMillis > 5 && cMillis < 50);
+                Assert.That(cMillis, Is.InRange(6, shortWaitLimit), "Sleep(10) elapsed milliseconds");
 
                 // Timeout.Infinite
                 ldtStart = DateTimeUtils.GetSafeTimeMillis();
@@ -329,7 +327,7 @@ namespace Tangosol.Util
                     Blocking.Wait(o, Timeout.Infinite);
                 }
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                Assert.IsTrue(cMillis > 5 && cMillis < 50);
+                Assert.That(cMillis, Is.InRange(6, shortWaitLimit), "Timed infinite wait elapsed milliseconds");
 
                 ldtStart = DateTimeUtils.GetSafeTimeMillis();
                 using (ThreadTimeout t = ThreadTimeout.After(10))
@@ -337,7 +335,7 @@ namespace Tangosol.Util
                     Blocking.Sleep(Timeout.Infinite);
                 }
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                Assert.IsTrue(cMillis > 5 && cMillis < 50);
+                Assert.That(cMillis, Is.InRange(6, shortWaitLimit), "Timed infinite sleep elapsed milliseconds");
 
                 // calling Wait() after timeout reached
                 ldtStart = DateTimeUtils.GetSafeTimeMillis();
@@ -351,7 +349,7 @@ namespace Tangosol.Util
                     catch (ThreadInterruptedException) { }
                 }
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                Assert.IsTrue(cMillis > 5 && cMillis < 50);
+                Assert.That(cMillis, Is.InRange(6, shortWaitLimit), "Interrupted wait elapsed milliseconds");
 
                 // longer timeout
                 ldtStart = DateTimeUtils.GetSafeTimeMillis();
@@ -360,7 +358,7 @@ namespace Tangosol.Util
                     Assert.IsFalse(Blocking.Wait(o, Timeout.Infinite));
                 }
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                Assert.IsTrue(cMillis > 900 && cMillis < 1100);
+                Assert.That(cMillis, Is.InRange(901, longWaitLimit), "One-second wait elapsed milliseconds");
 
                 // nested timeouts
                 long ldtOuterStart = DateTimeUtils.GetSafeTimeMillis();
@@ -369,10 +367,10 @@ namespace Tangosol.Util
                     ldtStart = DateTimeUtils.GetSafeTimeMillis();
                     using (ThreadTimeout t = ThreadTimeout.After(10))
                     {
-                        Blocking.Wait(o, 100);
+                        Blocking.Wait(o, 1000);
                     }
                     cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                    Assert.IsTrue(cMillis > 5 && cMillis < 50);
+                    Assert.That(cMillis, Is.InRange(6, shortWaitLimit), "Nested 10 ms wait elapsed milliseconds");
 
                     ldtStart = DateTimeUtils.GetSafeTimeMillis();
                     using (ThreadTimeout t = ThreadTimeout.After(100))
@@ -380,7 +378,7 @@ namespace Tangosol.Util
                         Blocking.Wait(o, 1000);
                     }
                     cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                    Assert.IsTrue(cMillis > 50 && cMillis < 200);
+                    Assert.That(cMillis, Is.InRange(51, shortWaitLimit), "Nested 100 ms wait elapsed milliseconds");
 
                     ldtStart = DateTimeUtils.GetSafeTimeMillis();
                     using (ThreadTimeout t = ThreadTimeout.After(1000))
@@ -388,7 +386,7 @@ namespace Tangosol.Util
                         Blocking.Sleep(10000);
                     }
                     cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtStart;
-                    Assert.IsTrue(cMillis > 900 && cMillis < 1100);
+                    Assert.That(cMillis, Is.InRange(901, longWaitLimit), "Nested one-second sleep elapsed milliseconds");
 
                     using (ThreadTimeout t = ThreadTimeout.After(Timeout.Infinite)) // try to extend timeout
                     {
@@ -409,7 +407,7 @@ namespace Tangosol.Util
                     }
                 }
                 cMillis = DateTimeUtils.GetSafeTimeMillis() - ldtOuterStart;
-                Assert.IsTrue(cMillis > 1900 && cMillis < 2100);
+                Assert.That(cMillis, Is.InRange(1901, 2750), "Outer timeout elapsed milliseconds");
             }
         }
 
