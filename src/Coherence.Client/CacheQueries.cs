@@ -168,9 +168,9 @@ internal static class QueryResult
         {
             return typed;
         }
-        if (value == null && default(T) == null)
+        if (value is null && default(T) is null)
         {
-            return default!;
+            return default;
         }
         throw new InvalidCastException($"Expected {typeof(T)} but received {value?.GetType().FullName ?? "null"}.");
     }
