@@ -4,6 +4,7 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using System.Net.Security;
 using System.Threading.Channels;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -41,10 +42,10 @@ internal sealed class GrpcConnection : IAsyncDisposable
             Dispatched && mutation != null ? new UncertainMutationException(mutation, cause) : cause;
     }
 
-    private GrpcConnection(Uri endpoint, TimeSpan timeout)
+    private GrpcConnection(Uri endpoint, TimeSpan timeout, Action<SslClientAuthenticationOptions>? configureTls)
     {
         _timeout = timeout;
-        _channel = GrpcChannel.ForAddress(endpoint);
+        _channel = CreateChannel(endpoint, configureTls);
         try
         {
             _call = new ProxyService.ProxyServiceClient(_channel).subChannel(cancellationToken: _stop.Token);
@@ -59,14 +60,76 @@ internal sealed class GrpcConnection : IAsyncDisposable
         _writer = WriteAsync();
     }
 
-    internal InitResponse Negotiated { get; private set; } = new();
-    internal event Action<int>? Destroyed;
+    private static GrpcChannel CreateChannel(Uri endpoint, Action<SslClientAuthenticationOptions>? configureTls)
+    {
+        if (configureTls == null)
+        {
+            return GrpcChannel.ForAddress(endpoint);
+        }
 
-    internal static async Task<GrpcConnection> ConnectAsync(Uri endpoint, InitRequest init,
-        TimeSpan timeout, CancellationToken token)
+        var handler = new SocketsHttpHandler();
+        try
+        {
+            configureTls(handler.SslOptions);
+            return GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
+            {
+                HttpHandler = handler,
+                DisposeHttpClient = true
+            });
+        }
+        catch
+        {
+            handler.Dispose();
+            throw;
+        }
+    }
+
+    internal InitResponse Negotiated { get; private set; } = new();
+    internal bool IsOpen => Volatile.Read(ref _failure) == null;
+
+    // IDs are meaningful only on the stream that issued them. Java allocates
+    // a new proxy on every EnsureCache, even for the same cache name.
+    private readonly Dictionary<string, Task<int>> _ids = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _destroyed = new();
+
+    internal bool WasDestroyed(int id)
+    {
+        lock (_gate)
+        {
+            return _destroyed.Contains(id);
+        }
+    }
+
+    internal Task<int> EnsureAsync(string name, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var connection = new GrpcConnection(endpoint, timeout);
+        lock (_gate)
+        {
+            if (!_ids.TryGetValue(name, out var opening) || opening.IsFaulted || opening.IsCanceled ||
+                (opening.IsCompletedSuccessfully && _destroyed.Contains(opening.Result)))
+            {
+                _ids[name] = opening = OpenAsync(name);
+            }
+            // A caller may stop waiting without cancelling a shared acquisition.
+            return opening.WaitAsync(token);
+        }
+    }
+
+    private async Task<int> OpenAsync(string name)
+    {
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.EnsureCache,
+            Message = Any.Pack(new EnsureCacheRequest { Cache = name })
+        };
+        return (await RequestAsync(request, _stop.Token).ConfigureAwait(false)).CacheId;
+    }
+
+    internal static async Task<GrpcConnection> ConnectAsync(Uri endpoint, InitRequest init,
+        TimeSpan timeout, CancellationToken token, Action<SslClientAuthenticationOptions>? configureTls = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var connection = new GrpcConnection(endpoint, timeout, configureTls);
         try
         {
             var response = await connection.SendAsync(new ProxyRequest { Init = init }, null, token).ConfigureAwait(false);
@@ -95,11 +158,14 @@ internal sealed class GrpcConnection : IAsyncDisposable
         try
         {
             var result = response.Message.Unpack<NamedCacheResponse>();
-            // Java's v1 complete(Binary, ...) sends the old value for Put and
-            // Remove without setting cacheId. The outer request ID is authoritative.
+            // Java v1's response(int, Any) omits cacheId for scalar results.
+            // Match the outer request ID and require the expected payload type.
             bool matches = request.Type switch
             {
                 NamedCacheRequestType.EnsureCache => result.CacheId > 0,
+                NamedCacheRequestType.IsReady =>
+                    (result.CacheId == 0 || result.CacheId == request.CacheId) &&
+                    result.Message?.Is(BoolValue.Descriptor) == true,
                 NamedCacheRequestType.Put or NamedCacheRequestType.Remove =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
                     result.Message?.Is(BytesValue.Descriptor) == true,
@@ -191,7 +257,10 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 {
                     if (response.Message?.Unpack<NamedCacheResponse>() is { Type: ResponseType.Destroyed } destroyed)
                     {
-                        Destroyed?.Invoke(destroyed.CacheId);
+                        lock (_gate)
+                        {
+                            _destroyed.Add(destroyed.CacheId);
+                        }
                     }
                     continue;
                 }
@@ -272,7 +341,7 @@ internal sealed class GrpcConnection : IAsyncDisposable
             {
                 return;
             }
-            _failure = reason;
+            Volatile.Write(ref _failure, reason);
             _outgoing.Writer.TryComplete();
             foreach (var pending in _pending.Values)
             {

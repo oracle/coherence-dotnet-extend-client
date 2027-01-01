@@ -16,7 +16,25 @@ using Tangosol.IO.Pof;
 using Tangosol.Net;
 using Tangosol.Run.Xml;
 
+if (args is ["certificates", var output])
+{
+    MutualTls.CreateCertificates(output);
+    return;
+}
+if (args is ["tls", var certs])
+{
+    await MutualTls.VerifyAsync(certs);
+    return;
+}
+
 var endpoint = new Uri("http://127.0.0.1:18846");
+try
+{
+    Coherence.CreateBuilder().UseGrpc(endpoint, o => o.ConfigureTls = _ => { });
+    throw new InvalidDataException("TLS options were ignored for an HTTP endpoint.");
+}
+catch (ArgumentException e) when (e.ParamName == "endpoint") { }
+
 var path = "tests/GrpcInterop/extend.xml";
 var init = GrpcProvider.CreateInit("", TimeSpan.FromSeconds(1));
 var timeout = TimeSpan.FromSeconds(10);
@@ -106,6 +124,7 @@ try
                 Console.WriteLine("Unavailable gRPC endpoint failed without fallback.");
             }
         }
+        await VerifyCacheLifecycleAsync(endpoint, init, timeout);
         await LostConfirmation.VerifyAsync(endpoint, classic, name);
         classic[key] = "classic";
         await using var extend = await Coherence.CreateBuilder().UseExtend(path).ConnectAsync();
@@ -156,6 +175,38 @@ try
 finally
 {
     CacheFactory.Shutdown();
+}
+
+static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, TimeSpan timeout)
+{
+    // Exercise the provider directly so this fixture also runs before the
+    // shared readiness API from the parallel Extend change is available.
+    const string name = "grpc-lifecycle";
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var token = deadline.Token;
+    var context = new ConfigurablePofContext();
+    Task<GrpcConnection> Open(CancellationToken ct) => GrpcConnection.ConnectAsync(endpoint, init, timeout, ct);
+    await using var session = new GrpcSession(await Open(token), context, Open);
+    var first = await session.AcquireAsync(name, token);
+    var cache = new GrpcCache(session, context, name, first);
+    Check(await cache.IsReadyAsync(token) && cache.IsDestroyed == false, "Expected a ready gRPC cache");
+    CacheFactory.DestroyCache(CacheFactory.GetCache(name));
+    while (cache.IsDestroyed != true)
+    {
+        await Task.Delay(20, token);
+    }
+    try
+    {
+        await cache.GetAsync("old", token);
+        throw new InvalidDataException("A destroyed handle remained usable.");
+    }
+    catch (InvalidOperationException) { }
+    await cache.DisposeAsync();
+    var next = await session.AcquireAsync(name, token);
+    var replacement = new GrpcCache(session, context, name, next);
+    Check(next.Id != first.Id && await replacement.IsReadyAsync(token), "Reused a destroyed proxy");
+    await replacement.DisposeAsync();
+    Console.WriteLine("Verified gRPC readiness, destruction and reacquisition.");
 }
 
 static async Task RoundTripParcel(ICoherenceSession extend, ICoherenceSession grpc, string input, string output)

@@ -27,14 +27,45 @@ await orders.RemoveAsync(42);
 
 ## Connection and cache lifetime
 
-Each session opens one bidirectional `ProxyService.subChannel` and negotiates `CacheService` version 1 with POF and the configured scope. The client requires an acknowledged heartbeat at startup and continues to check the stream periodically. It never switches providers. A terminal stream failure fails pending calls. Open a new session after a disconnect.
+Each session opens one bidirectional `ProxyService.subChannel` and negotiates `CacheService` version 1 with POF and the configured scope. The client requires an acknowledged heartbeat at startup and continues to check the stream periodically. It never switches providers. A terminal stream failure fails pending calls. A subsequent operation opens a replacement stream, negotiates the service again and acquires fresh cache IDs. Concurrent callers share this connection attempt. Cancelling one caller stops its wait. Disposing the session cancels the shared attempt. No operation is automatically resubmitted.
 
-The proxy owns cache IDs for the lifetime of the stream. Local release invalidates a typed handle and preserves the cache. Reacquiring the same name can reuse its ID. Dispose the session to close the stream and release the proxy's resources.
+The proxy owns cache IDs for the lifetime of the stream. Local release invalidates a typed handle and preserves the cache. Reacquiring the same name can reuse its ID on that stream. After an explicit destruction event, release the old handle before reacquiring the cache. Dispose the session to close the stream and release the proxy's resources.
 
 A missing mapping has `Found == false`. A stored null has `Found == true` and a null value. Cancellation or a deadline ends the local wait. If a put or remove loses its confirmation after dispatch, the client raises `UncertainMutationException` and never replays the request. Check the server state before deciding whether to write again.
 
+## TLS
+
+For HTTPS, the default channel uses the platform trust store. Configure client certificates or a private trust store through `GrpcOptions.ConfigureTls`. The callback runs for each connection, including reconnects. Keep the certificates available for the session lifetime. With an application-provided client certificate and a trusted server chain, configure mutual TLS as follows.
+
+```csharp
+await using var session = await Coherence.CreateBuilder()
+    .UseGrpc(new Uri("https://cache.example.com:1408"), options =>
+    {
+        options.ConfigureTls = tls =>
+            tls.ClientCertificates = new System.Security.Cryptography.X509Certificates.X509CertificateCollection
+            {
+                clientCertificate
+            };
+    })
+    .ConnectAsync();
+```
+
+Specifying TLS options with an HTTP address fails before connecting.
+
+## Provider coverage
+
+| Operation | Typed Extend | Typed gRPC |
+| --- | --- | --- |
+| Ensure, get, put, remove, release, reacquire | Remote cache scheme | CacheService v1 |
+| Presence, stored nulls and evolvable POF | Supported | Supported |
+| Recovery after a broken connection | Next call | Next call |
+| Dispatched write without a reply | Uncertain outcome | Uncertain outcome |
+| Readiness and destruction | NamedCache v11 readiness and inferred closure in Phase 2A | CacheService v1 readiness and explicit destroy event, exposed through the Phase 2A contracts |
+| Tracing and continuous aggregation | Negotiated in Phase 2A | Outside this proof |
+| Endpoint selection | Cache XML and discovery | Direct HTTP/2 address |
+
 ## Scope of the proof
 
-Use `GrpcOptions.PofConfiguration` to select a POF XML file or resource. Otherwise, each session takes a private snapshot of the application's registry. Register compatible types on Java and .NET. This preview still references the classic Coherence assembly for POF. Extracting standalone POF, reconnect policies, key association, authenticated deployments and broader NamedCache operations remain future work.
+Use `GrpcOptions.PofConfiguration` to select a POF XML file or resource. Otherwise, each session takes a private snapshot of the application's registry. Register compatible types on Java and .NET. This preview still references the classic Coherence assembly for POF. Extracting standalone POF, endpoint discovery, key association, application authentication and broader NamedCache operations remain future work.
 
 The repository's `tests/scripts/test-grpc-cache.py` exercises both runtimes against the active stable release and mainline. See `tests/GrpcFixture/README.md` for prerequisites and the protocol source pin.

@@ -14,8 +14,9 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
 * Read and update an instrumented Java `@PortableType` using a composite key. Java verifies the changes and the preservation of unknown fields, an intermediate type and a nested record.
 * Delay responses on a loopback HTTP/2 relay. After the classic client observes a write, cancel the wait, exceed the deadline or disconnect. Check that the client reports an uncertain outcome and that a newer write survives. A late reply must not complete a different request.
-
-The fixture uses plaintext HTTP/2 on loopback. It does not qualify TLS, authentication or reconnection.
+* Confirm a server-side destroy event invalidates the old proxy. Reacquisition must allocate a new, ready proxy.
+* Close the stream with an unconfirmed mutation pending. Check concurrent reads share one new stream and an individual cancellation does not disrupt it. Also close the session during negotiation and while a write is outstanding.
+* Restart the Java gRPC proxy with its `tls-files` socket provider. An ephemeral CA issues distinct client and server certificates for the test. Check rejection of an untrusted server and a missing client identity, then run cache operations over mutual TLS. The trust policy is local to the test session. The runner removes the temporary keys when the test ends.
 
 ## Updating the wire definitions
 

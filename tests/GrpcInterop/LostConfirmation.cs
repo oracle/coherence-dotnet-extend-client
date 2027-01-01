@@ -15,7 +15,7 @@ internal static class LostConfirmation
 {
     public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name)
     {
-        foreach (string fault in new[] { "cancel", "deadline", "disconnect" })
+        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", "close-reconnect" })
         {
             await VerifyOneAsync(endpoint, classic, name, fault);
         }
@@ -23,7 +23,7 @@ internal static class LostConfirmation
 
     private static async Task VerifyOneAsync(Uri endpoint, ClassicCache classic, string name, string fault)
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = limit.Token;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -56,7 +56,11 @@ internal static class LostConfirmation
             {
                 caller.Cancel();
             }
-            else if (fault == "disconnect")
+            else if (fault == "dispose")
+            {
+                await Task.WhenAll(session.DisposeAsync().AsTask(), session.DisposeAsync().AsTask()).WaitAsync(token);
+            }
+            else if (fault is "disconnect" or "close-reconnect")
             {
                 client.Dispose();
             }
@@ -77,7 +81,11 @@ internal static class LostConfirmation
             }
 
             resume.SetResult();
-            if (fault != "disconnect" && (await cache.GetAsync(key, token)).Value != "later")
+            if (fault is "disconnect" or "close-reconnect")
+            {
+                await CheckRecoveryAsync(listener, endpoint, session, cache, key, fault == "close-reconnect", token);
+            }
+            else if (fault != "dispose" && (await cache.GetAsync(key, token)).Value != "later")
             {
                 throw new InvalidDataException("A late confirmation interfered with a newer request.");
             }
@@ -91,6 +99,59 @@ internal static class LostConfirmation
             await limit.CancelAsync();
             await Task.WhenAll(requests, responses).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             classic.Remove(key);
+        }
+    }
+
+    private static async Task CheckRecoveryAsync(TcpListener listener, Uri endpoint, ICoherenceSession session,
+        INamedCache<string, string> cache, string key, bool close, CancellationToken token)
+    {
+        // No response to the new handshake until all callers are waiting.
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var cancelled = cache.GetAsync(key, caller.Token);
+        var reads = Enumerable.Range(0, 16).Select(_ => cache.GetAsync(key, token)).ToArray();
+        using var replacement = await listener.AcceptTcpClientAsync(token);
+        caller.Cancel();
+        try
+        {
+            await cancelled;
+            throw new InvalidDataException("A cancelled caller did not stop waiting for the new stream.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+
+        if (close)
+        {
+            await session.DisposeAsync().AsTask().WaitAsync(token);
+            foreach (var read in reads)
+            {
+                try
+                {
+                    await read;
+                    throw new InvalidDataException("A read succeeded after closing during negotiation.");
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            }
+            Console.WriteLine("Session disposal cancelled a shared reconnect.");
+            return;
+        }
+
+        using var proxy = new TcpClient();
+        await proxy.ConnectAsync(IPAddress.Loopback, endpoint.Port, token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var up = replacement.GetStream().CopyToAsync(proxy.GetStream(), stop.Token);
+        var down = proxy.GetStream().CopyToAsync(replacement.GetStream(), stop.Token);
+        try
+        {
+            var results = await Task.WhenAll(reads).WaitAsync(token);
+            if (listener.Pending() || results.Any(value => !value.Found || value.Value != "later"))
+            {
+                throw new InvalidDataException("Concurrent reads did not share one replacement connection.");
+            }
+            Console.WriteLine("Same handle recovered on one new stream without replay.");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Task.WhenAll(up, down).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
