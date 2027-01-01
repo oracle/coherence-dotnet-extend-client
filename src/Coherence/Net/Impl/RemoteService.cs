@@ -193,7 +193,7 @@ namespace Tangosol.Net.Impl
                 String scopeName = ScopeName;
                 return (StringUtils.IsNullOrEmpty(scopeName))
                         ? name
-                        : scopeName + ':' + RemoteServiceName;
+                        : scopeName + ':' + name;
             }
 
             set
@@ -716,6 +716,8 @@ namespace Tangosol.Net.Impl
                     string serviceRemote = RemoteServiceName;
 
                     serviceNS.RemoteClusterName = clusterRemote;
+                    // Only the proxy lookup key is scoped. NameService belongs to the cluster.
+                    serviceNS.ScopeName = null;
                     serviceNS.RemoteServiceName = "NameService";
 
                     Exception e = null;

@@ -225,6 +225,21 @@
       <autostart>true</autostart>
     </proxy-scheme>
 
+    <!-- Only the scoped name is registered. The client must discover the assigned port. -->
+    <proxy-scheme>
+      <service-name>Orders:ScopedProxy</service-name>
+      <acceptor-config>
+        <tcp-acceptor>
+          <local-address>
+            <address>127.0.0.1</address>
+            <port>0</port>
+          </local-address>
+        </tcp-acceptor>
+        <serializer>pof</serializer>
+      </acceptor-config>
+      <autostart>true</autostart>
+    </proxy-scheme>
+
     <!-- Default Proxy for testing embedded cache config-->
     <proxy-scheme>
       <service-name>Proxy</service-name>

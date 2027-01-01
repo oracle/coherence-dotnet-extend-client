@@ -48,6 +48,9 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7
+      with:
+        # The package test builds the pinned pre-modernization revision.
+        fetch-depth: 0
 
       # Set up .NET versions
     - name: Set up dotnet
@@ -66,6 +69,15 @@ jobs:
       run: |
         dotnet restore
         dotnet build --configuration Release --no-restore
+
+    - name: Check classic package API and binary compatibility
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-classic-packages.py
+        } else {
+          python3 tests/scripts/test-classic-packages.py
+        }
 
   test:
     name: Test on ${{ matrix.os }} against Coherence ${{ matrix.release.version }}

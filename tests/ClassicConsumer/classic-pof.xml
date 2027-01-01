@@ -1,0 +1,9 @@
+<pof-config xmlns="http://schemas.tangosol.com/pof">
+  <user-type-list>
+    <include>assembly://Coherence/Tangosol.Config/coherence-pof-config.xml</include>
+    <user-type>
+      <type-id>1001</type-id>
+      <class-name>Oracle.Coherence.Samples.Classic.Order, ClassicConsumer</class-name>
+    </user-type>
+  </user-type-list>
+</pof-config>

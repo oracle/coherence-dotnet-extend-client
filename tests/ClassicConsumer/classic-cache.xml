@@ -1,0 +1,13 @@
+<cache-config xmlns="http://schemas.tangosol.com/cache">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>orders</cache-name>
+      <scheme-name>local</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <local-scheme>
+      <scheme-name>local</scheme-name>
+    </local-scheme>
+  </caching-schemes>
+</cache-config>
