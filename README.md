@@ -57,7 +57,7 @@ For more details on how to obtain and use Coherence, please see the Coherence CE
 
 ## Getting Started
 
-For the async-first development preview, see [Typed Coherence sessions](assets/nuget-client-readme.md).
+For the async-first development preview, see [Typed Coherence sessions](assets/nuget-client-readme.md) and the [experimental gRPC provider](src/Coherence.Client.Grpc/README.md).
 To use instrumented Java `@PortableType` classes, see [Generating compatible C# models](tools/portable-type/README.md).
 In a source checkout, reference [Coherence.Client.Extend](src/Coherence.Client.Extend/Coherence.Client.Extend.csproj) to try the new API alongside the classic client. The [implementation plan](.github/plans/dotnet-client-modernization.md) describes the remaining phases.
 

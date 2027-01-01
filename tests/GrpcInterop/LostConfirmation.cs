@@ -1,0 +1,111 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+using System.Net;
+using System.Net.Sockets;
+using Oracle.Coherence.Client;
+using Oracle.Coherence.Client.Grpc;
+using ClassicCache = Tangosol.Net.INamedCache;
+
+/// <summary>Delay real HTTP/2 responses while an independent Extend client observes the write.</summary>
+internal static class LostConfirmation
+{
+    public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name)
+    {
+        foreach (string fault in new[] { "cancel", "deadline", "disconnect" })
+        {
+            await VerifyOneAsync(endpoint, classic, name, fault);
+        }
+    }
+
+    private static async Task VerifyOneAsync(Uri endpoint, ClassicCache classic, string name, string fault)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = limit.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var uri = new Uri($"http://{listener.LocalEndpoint}");
+        var connecting = Coherence.CreateBuilder().UseGrpc(uri, o =>
+            o.RequestTimeout = TimeSpan.FromSeconds(fault == "deadline" ? 2 : 10)).ConnectAsync(token);
+        using var client = await listener.AcceptTcpClientAsync(token);
+        using var proxy = new TcpClient();
+        await proxy.ConnectAsync(IPAddress.Loopback, endpoint.Port, token);
+        var downstream = client.GetStream();
+        var upstream = proxy.GetStream();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = downstream.CopyToAsync(upstream, token);
+        var responses = ForwardAsync(upstream, downstream, hold.Task, resume.Task, token);
+        string key = Guid.NewGuid().ToString();
+        try
+        {
+            await using var session = await connecting;
+            var cache = await session.GetCacheAsync<string, string>(name, token);
+            using var caller = new CancellationTokenSource();
+            hold.SetResult();
+            var write = cache.PutAsync(key, "sent", caller.Token);
+            while (!"sent".Equals(classic[key]))
+            {
+                await Task.Delay(20, token);
+            }
+            classic[key] = "later";
+            if (fault == "cancel")
+            {
+                caller.Cancel();
+            }
+            else if (fault == "disconnect")
+            {
+                client.Dispose();
+            }
+
+            try
+            {
+                await write.WaitAsync(token);
+                throw new InvalidDataException("An unconfirmed mutation reported success.");
+            }
+            catch (UncertainMutationException e) when (fault switch
+            {
+                "cancel" => e.InnerException is OperationCanceledException,
+                "deadline" => e.InnerException is TimeoutException,
+                _ => true
+            })
+            {
+                Console.WriteLine($"Uncertain gRPC write after {fault}.");
+            }
+
+            resume.SetResult();
+            if (fault != "disconnect" && (await cache.GetAsync(key, token)).Value != "later")
+            {
+                throw new InvalidDataException("A late confirmation interfered with a newer request.");
+            }
+            if (!"later".Equals(classic[key]))
+            {
+                throw new InvalidDataException("The provider replayed an unconfirmed write.");
+            }
+        }
+        finally
+        {
+            await limit.CancelAsync();
+            await Task.WhenAll(requests, responses).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            classic.Remove(key);
+        }
+    }
+
+    private static async Task ForwardAsync(NetworkStream from, NetworkStream to, Task hold, Task resume,
+        CancellationToken token)
+    {
+        var bytes = new byte[8192];
+        int count;
+        while ((count = await from.ReadAsync(bytes, token)) > 0)
+        {
+            if (hold.IsCompleted)
+            {
+                await resume.WaitAsync(token);
+            }
+            await to.WriteAsync(bytes.AsMemory(0, count), token);
+        }
+    }
+}
