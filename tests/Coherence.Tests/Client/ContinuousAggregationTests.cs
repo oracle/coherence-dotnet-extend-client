@@ -6,15 +6,19 @@
  */
 
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Processing;
+using Tangosol.IO;
 using Tangosol.IO.Pof;
 using Tangosol.Net;
 using Tangosol.Net.Impl;
+using Tangosol.Net.Messaging.Impl;
 using Tangosol.Net.Messaging.Impl.NamedCache;
 using Tangosol.Util.Aggregator;
 using Tangosol.Util.Extractor;
@@ -41,6 +45,31 @@ public class ContinuousAggregationTests
         var request = protocol.GetMessageFactory(13).CreateMessage(62);
         Assert.IsInstanceOf<ContinuousAggregationRequest>(request);
         Assert.AreEqual(62, request.TypeId);
+    }
+
+    [Test]
+    public void AggregationOperationFollowsTheTraceCarrier()
+    {
+        var channel = new Channel
+        {
+            MessageFactory = NamedCacheProtocol.Instance.GetMessageFactory(13),
+            Serializer = new SimplePofContext()
+        };
+        var query = (ContinuousAggregationRequest)channel.CreateMessage(62);
+        query.Operation = ContinuousAggregationRequest.OperationCode.Query;
+        using var trace = new Activity("continuous.query").SetIdFormat(ActivityIdFormat.W3C).Start();
+        using var buffer = new MemoryStream();
+        var codec = new Codec();
+        codec.Encode(channel, query, new DataWriter(buffer));
+        var frame = buffer.ToArray();
+        using var input = new DataReader(new MemoryStream(frame));
+        var reader = new PofStreamReader.UserTypeReader(input, channel,
+            input.ReadPackedInt32(), input.ReadPackedInt32());
+        Assert.AreEqual(trace.Id, reader.ReadDictionary(3, null)["traceparent"]);
+        Assert.AreEqual(3, reader.ReadInt32(4));
+        using var copy = new DataReader(new MemoryStream(frame));
+        var decoded = (ContinuousAggregationRequest)codec.Decode(channel, copy);
+        Assert.AreEqual(query.Operation, decoded.Operation);
     }
 
     [Test]
