@@ -4,13 +4,14 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using Oracle.Coherence.Samples.Classic;
 using Tangosol.IO.Pof;
 using Tangosol.Net;
 using Tangosol.Util;
 using Tangosol.Web;
 
 // Compare actual loaded identities, including version, culture and public key token.
-File.WriteAllLines("identities.txt", new[]
+await File.WriteAllLinesAsync("identities.txt", new[]
 {
     typeof(INamedCache).Assembly.FullName,
     typeof(CoherenceSessionOptions).Assembly.FullName
@@ -35,10 +36,14 @@ if (order.State != "placed")
     throw new InvalidOperationException("Classic cache or POF round trip failed.");
 }
 
-public class Order : IPortableObject
+namespace Oracle.Coherence.Samples.Classic
 {
-    public string State { get; set; }
+    /// <summary>Application type registered in classic-pof.xml.</summary>
+    public class Order : IPortableObject
+    {
+        public string State { get; set; }
 
-    public void ReadExternal(IPofReader reader) => State = reader.ReadString(0);
-    public void WriteExternal(IPofWriter writer) => writer.WriteString(0, State);
+        public void ReadExternal(IPofReader reader) => State = reader.ReadString(0);
+        public void WriteExternal(IPofWriter writer) => writer.WriteString(0, State);
+    }
 }
