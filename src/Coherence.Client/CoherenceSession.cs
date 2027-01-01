@@ -17,6 +17,8 @@ internal interface ISessionTransport : IAsyncDisposable
 internal interface ICacheTransport : IAsyncDisposable
 {
     bool? IsDestroyed => null;
+    Task ClearAsync(bool truncate, CancellationToken token);
+    Task DestroyAsync(CancellationToken token);
     Task<bool> IsReadyAsync(CancellationToken token) =>
         token.IsCancellationRequested
             ? Task.FromCanceled<bool>(token)
@@ -26,7 +28,13 @@ internal interface ICacheTransport : IAsyncDisposable
         Task.FromException<object?>(new NotSupportedException("This provider does not support continuous aggregation."));
 
     Task<CacheValue<object?>> GetAsync(object key, CancellationToken token);
-    Task PutAsync(object key, object? value, CancellationToken token);
+    Task<IReadOnlyDictionary<TKey, object?>> GetAllAsync<TKey>(IReadOnlyCollection<TKey> keys, CancellationToken token)
+        where TKey : notnull;
+    Task PutAsync(object key, object? value, long expiryMillis, CancellationToken token);
+    Task PutAllAsync<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken token)
+        where TKey : notnull;
+    Task<bool> TryMutateAsync(object key, CacheValue<object?> expected, CacheValue<object?> replacement,
+        CancellationToken token);
     Task RemoveAsync(object key, CancellationToken token);
 }
 
@@ -130,7 +138,57 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
 
         public bool IsReleased => _released || owner._disposed;
 
-        public bool? IsDestroyed => cache.IsDestroyed;
+        private enum Destruction { None, Pending, Confirmed, Uncertain }
+        private volatile Destruction _destruction;
+
+        public bool? IsDestroyed => _destruction switch
+        {
+            Destruction.Confirmed => true,
+            Destruction.Uncertain when cache.IsDestroyed != true => null,
+            _ => cache.IsDestroyed
+        };
+
+        public Task ClearAsync(CancellationToken cancellationToken = default) =>
+            ActiveCache.ClearAsync(false, cancellationToken);
+
+        public Task TruncateAsync(CancellationToken cancellationToken = default) =>
+            ActiveCache.ClearAsync(true, cancellationToken);
+
+        public async Task DestroyAsync(CancellationToken cancellationToken = default)
+        {
+            // Extend destroys by name. Never allow release and reacquisition to
+            // replace this handle between checking ownership and sending the request.
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, owner._shutdown.Token);
+            await owner._lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var target = ActiveCache;
+                if (target.IsDestroyed != false)
+                {
+                    throw new InvalidOperationException("Destroy requires a live cache. Release and reacquire the handle.");
+                }
+                _destruction = Destruction.Pending;
+                try
+                {
+                    await target.DestroyAsync(linked.Token).ConfigureAwait(false);
+                    _destruction = Destruction.Confirmed;
+                }
+                catch (UncertainMutationException)
+                {
+                    _destruction = Destruction.Uncertain;
+                    throw;
+                }
+                catch
+                {
+                    _destruction = Destruction.None;
+                    throw;
+                }
+            }
+            finally
+            {
+                owner._lifecycle.Release();
+            }
+        }
 
         public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) =>
             ActiveCache.IsReadyAsync(cancellationToken);
@@ -140,6 +198,10 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
             get
             {
                 ObjectDisposedException.ThrowIf(IsReleased, this);
+                if (_destruction != Destruction.None)
+                {
+                    throw new InvalidOperationException("Destroy was requested. Release this handle before reacquiring it.");
+                }
                 return cache;
             }
         }
@@ -174,26 +236,88 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
         {
             ArgumentNullException.ThrowIfNull(key);
             var entry = await ActiveCache.GetAsync(key, cancellationToken).ConfigureAwait(false);
-            if (!entry.Found)
-            {
-                return default;
-            }
-            if (entry.Value is TValue value)
-            {
-                return new(true, value);
-            }
-            if (entry.Value is null && default(TValue) is null)
-            {
-                return new(true, default);
-            }
-            throw new InvalidCastException(
-                $"Cache '{Name}' returned {entry.Value?.GetType().FullName ?? "null"} for {typeof(TValue).FullName}.");
+            return entry.Found ? new(true, ReadValue(entry.Value)) : default;
         }
 
-        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyDictionary<TKey, TValue>> GetAllAsync(
+            IReadOnlyCollection<TKey> keys, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(keys);
+            var cache = ActiveCache;
+            cancellationToken.ThrowIfCancellationRequested();
+            var distinct = new HashSet<TKey>();
+            foreach (var key in keys)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ArgumentNullException.ThrowIfNull(key);
+                distinct.Add(key);
+            }
+            if (distinct.Count == 0)
+            {
+                return new Dictionary<TKey, TValue>();
+            }
+            var entries = await cache.GetAllAsync(distinct, cancellationToken).ConfigureAwait(false);
+            var result = new Dictionary<TKey, TValue>(entries.Count);
+            foreach (var (key, value) in entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                result.Add(key, ReadValue(value));
+            }
+            return result;
+        }
+
+        private TValue ReadValue(object? raw)
+        {
+            if (raw is TValue value)
+            {
+                return value;
+            }
+            if (raw is null && default(TValue) is null)
+            {
+                return default!;
+            }
+            throw new InvalidCastException(
+                $"Cache '{Name}' returned {raw?.GetType().FullName ?? "null"} for {typeof(TValue).FullName}.");
+        }
+
+        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default) =>
+            PutWithExpiryAsync(key, value, TimeSpan.Zero, cancellationToken);
+
+        public Task PutWithExpiryAsync(TKey key, TValue value, TimeSpan expiry, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);
-            return ActiveCache.PutAsync(key, value, cancellationToken);
+            // Never round a positive lifetime down to the server's default (zero).
+            long millis = expiry == Timeout.InfiniteTimeSpan ? -1
+                : expiry < TimeSpan.Zero ? throw new ArgumentOutOfRangeException(nameof(expiry))
+                : expiry == TimeSpan.Zero ? 0 : 1 + (expiry.Ticks - 1) / TimeSpan.TicksPerMillisecond;
+            return ActiveCache.PutAsync(key, value, millis, cancellationToken);
+        }
+
+        public Task PutAllAsync(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+            var cache = ActiveCache;
+            cancellationToken.ThrowIfCancellationRequested();
+            return entries.Count == 0 ? Task.CompletedTask : cache.PutAllAsync(entries, cancellationToken);
+        }
+
+        public Task<bool> TryAddAsync(TKey key, TValue value, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.TryMutateAsync(key, default, new(true, value), cancellationToken);
+        }
+
+        public Task<bool> TryUpdateAsync(TKey key, TValue newValue, TValue comparisonValue,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.TryMutateAsync(key, new(true, comparisonValue), new(true, newValue), cancellationToken);
+        }
+
+        public Task<bool> TryRemoveAsync(TKey key, TValue comparisonValue, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.TryMutateAsync(key, new(true, comparisonValue), default, cancellationToken);
         }
 
         public Task RemoveAsync(TKey key, CancellationToken cancellationToken = default)

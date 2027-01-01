@@ -11,10 +11,9 @@ using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
 using Tangosol.Net.Messaging.Impl;
+using Tangosol.Net.Messaging.Impl.CacheService;
 using Tangosol.Net.Messaging.Impl.NamedCache;
 using Tangosol.Util;
-using Tangosol.Util.Aggregator;
-using Tangosol.Util.Extractor;
 using Tangosol.Util.Filter;
 using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRequest.OperationCode;
 
@@ -90,6 +89,42 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         }
     }
 
+    public async Task ClearAsync(bool truncate, CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var request = (ClearRequest)endpoint.Channel.MessageFactory.CreateMessage(ClearRequest.TYPE_ID);
+        if (truncate && request.ImplVersion <= 5)
+        {
+            throw new NotSupportedException("Truncate requires NamedCache protocol version 6 or later.");
+        }
+        request.IsTruncate = truncate;
+        await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+    }
+
+    public async Task DestroyAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Endpoint endpoint;
+        IChannel service;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            // The destroy request belongs to CacheService, not NamedCache.
+            // Never re-ensure by name or follow a replacement connection.
+            if (CurrentChannel is not Channel { IsOpen: true, Closing: null, ClosedByPeer: false } channel ||
+                _endpoint.Result.Cache.CacheService is not RemoteCacheService { Channel: { IsOpen: true } current } ||
+                !ReferenceEquals(current.Connection, channel.Connection))
+            {
+                throw new InvalidOperationException("Destroy requires a live cache and matching cache service.");
+            }
+            endpoint = _endpoint.Result;
+            service = current;
+        }
+        var request = (DestroyCacheRequest)service.MessageFactory.CreateMessage(DestroyCacheRequest.TYPE_ID);
+        request.CacheName = endpoint.Cache.CacheName;
+        await SendAsync(endpoint, request, true, token, service).ConfigureAwait(false);
+    }
+
     public async Task<bool> IsReadyAsync(CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
@@ -106,12 +141,7 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         var request = (ContinuousAggregationRequest)endpoint.Channel.MessageFactory
             .CreateMessage(ContinuousAggregationRequest.TYPE_ID);
         request.Filter = AlwaysFilter.Instance;
-        request.Aggregator = kind switch
-        {
-            AggregateKind.Count => new Count(),
-            AggregateKind.LongSum => new LongSum(IdentityExtractor.Instance),
-            _ => throw new NotSupportedException($"Unsupported aggregation {kind}.")
-        };
+        request.Aggregator = CacheAggregators.Create(kind);
         request.Operation = action switch
         {
             AggregateAction.Register => Operation.Register,
@@ -168,15 +198,90 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         return new(true, cache.FromBinaryConverter.Convert(value));
     }
 
-    public async Task PutAsync(object key, object? value, CancellationToken token)
+    public async Task<IReadOnlyDictionary<TKey, object?>> GetAllAsync<TKey>(
+        IReadOnlyCollection<TKey> keys, CancellationToken token) where TKey : notnull
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (GetAllRequest)endpoint.Channel.MessageFactory.CreateMessage(GetAllRequest.TYPE_ID);
+        var encoded = new List<Binary>(keys.Count);
+        var requested = new Dictionary<Binary, TKey>(keys.Count);
+        foreach (var key in keys)
+        {
+            token.ThrowIfCancellationRequested();
+            var binary = (Binary)cache.KeyToBinaryConverter.Convert(key);
+            if (requested.TryAdd(Undecorate(binary), key))
+            {
+                encoded.Add(binary);
+            }
+        }
+        request.Keys = encoded;
+        var result = (IDictionary?)await SendAsync(endpoint, request, false, token).ConfigureAwait(false);
+        var entries = new Dictionary<TKey, object?>();
+        if (result != null)
+        {
+            foreach (DictionaryEntry entry in result)
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.Key is not Binary binary || !requested.Remove(Undecorate(binary), out var key))
+                {
+                    throw new InvalidDataException("Unexpected or duplicate key in GetAll response.");
+                }
+                entries.Add(key, cache.FromBinaryConverter.Convert(entry.Value));
+            }
+        }
+        return entries;
+    }
+
+    // Integer decorations route associated keys. The proxy may omit them on return.
+    private static Binary Undecorate(Binary key) => SerializationHelper.IsIntDecorated(key)
+        ? SerializationHelper.RemoveIntDecoration(key) : key;
+
+    public async Task PutAllAsync<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken token)
+        where TKey : notnull
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (PutAllRequest)endpoint.Channel.MessageFactory.CreateMessage(PutAllRequest.TYPE_ID);
+        var map = new Hashtable(entries.Count);
+        foreach (var (key, value) in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(key);
+            map.Add(cache.KeyToBinaryConverter.Convert(key), cache.ValueToBinaryConverter.Convert(value));
+        }
+        request.Map = map;
+        await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+    }
+
+    public async Task PutAsync(object key, object? value, long expiryMillis, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
         var cache = endpoint.Cache;
         var request = (PutRequest)endpoint.Channel.MessageFactory.CreateMessage(PutRequest.TYPE_ID);
         request.Key = cache.KeyToBinaryConverter.Convert(key);
         request.Value = cache.ValueToBinaryConverter.Convert(value);
+        request.ExpiryDelay = expiryMillis;
         request.IsReturnRequired = false;
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+    }
+
+    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var request = (InvokeRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeRequest.TYPE_ID);
+        request.Key = endpoint.Cache.KeyToBinaryConverter.Convert(key);
+        request.Processor = ConditionalMutation.Create(expected, replacement);
+        var result = await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+        try
+        {
+            return ConditionalMutation.Applied(endpoint.Cache.FromBinaryConverter.Convert(result));
+        }
+        catch (Exception error)
+        {
+            throw new UncertainMutationException(endpoint.Cache.CacheName, error);
+        }
     }
 
     public async Task RemoveAsync(object key, CancellationToken token)
@@ -189,12 +294,13 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    private static async Task<object?> SendAsync(Endpoint endpoint, IRequest request, bool mutation, CancellationToken token)
+    private static async Task<object?> SendAsync(Endpoint endpoint, IRequest request, bool mutation,
+        CancellationToken token, IChannel? service = null)
     {
         token.ThrowIfCancellationRequested();
         try
         {
-            var status = (Request.RequestStatus)endpoint.Channel.Send(request);
+            var status = (Request.RequestStatus)(service ?? endpoint.Channel).Send(request);
             var response = await status.WaitForResponseAsync(token).ConfigureAwait(false);
             return response.Result;
         }

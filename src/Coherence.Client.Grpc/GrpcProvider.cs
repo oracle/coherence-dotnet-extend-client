@@ -8,8 +8,11 @@ using System.Net.Security;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Grpc.Protocol;
+using Oracle.Coherence.Client.Processing;
 using Tangosol.Util;
+using Tangosol.Util.Filter;
 using Tangosol.IO.Pof;
+using Operation = Oracle.Coherence.Client.Grpc.Protocol.ContinuousAggregationRequest.Types.Operation;
 
 namespace Oracle.Coherence.Client.Grpc;
 
@@ -82,7 +85,7 @@ public static class GrpcProvider
     internal static InitRequest CreateInit(string scope, TimeSpan heartbeat) => new()
     {
         Scope = scope, Format = "pof", Protocol = "CacheService",
-        ProtocolVersion = 1, SupportedProtocolVersion = 1,
+        ProtocolVersion = 2, SupportedProtocolVersion = 1,
         Heartbeat = (long)heartbeat.TotalMilliseconds
     };
 }
@@ -177,10 +180,73 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
         }
     }
 
+    public async Task ClearAsync(bool truncate, CancellationToken token)
+    {
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var request = new NamedCacheRequest
+        {
+            Type = truncate ? NamedCacheRequestType.Truncate : NamedCacheRequestType.Clear,
+            CacheId = binding.Id
+        };
+        await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+    }
+
+    public async Task DestroyAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var binding = Volatile.Read(ref _binding);
+        if (!binding.Connection.IsOpen || binding.Connection.WasDestroyed(binding.Id))
+        {
+            throw new InvalidOperationException("Destroy requires a live cache ID.");
+        }
+        var request = new NamedCacheRequest { Type = NamedCacheRequestType.Destroy, CacheId = binding.Id };
+        try
+        {
+            await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+        }
+        catch (UncertainMutationException)
+        {
+            binding.Connection.ForgetCache(name, binding.Id);
+            throw;
+        }
+        binding.Connection.ForgetCache(name, binding.Id);
+    }
+
     public async Task<bool> IsReadyAsync(CancellationToken token)
     {
         var response = await SendAsync(NamedCacheRequestType.IsReady, null, token).ConfigureAwait(false);
         return response.Message.Unpack<BoolValue>().Value;
+    }
+
+    public async Task<object?> ContinuousAggregationAsync(
+        AggregateKind kind, AggregateAction action, CancellationToken token)
+    {
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var payload = new ContinuousAggregationRequest
+        {
+            Operation = action switch
+            {
+                AggregateAction.Register => Operation.Register,
+                AggregateAction.Query => Operation.Query,
+                AggregateAction.Remove => Operation.Remove,
+                _ => throw new ArgumentOutOfRangeException(nameof(action))
+            },
+            Filter = Encode(AlwaysFilter.Instance),
+            Aggregator = Encode(CacheAggregators.Create(kind))
+        };
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.ContinuousAggregation, CacheId = binding.Id, Message = Any.Pack(payload)
+        };
+        // Use the same negotiated connection for the version check and dispatch.
+        if (action != AggregateAction.Query)
+        {
+            await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+            return null;
+        }
+        var response = await binding.Connection.RequestAsync(request, token).ConfigureAwait(false);
+        var bytes = response.Message.Unpack<BytesValue>().Value;
+        return bytes.IsEmpty ? null : SerializationHelper.FromBinary(new Binary(bytes.ToByteArray()), context);
     }
 
     public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)
@@ -196,11 +262,103 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
         return new(true, SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
     }
 
-    public Task PutAsync(object key, object? value, CancellationToken token)
+    public async Task<IReadOnlyDictionary<TKey, object?>> GetAllAsync<TKey>(
+        IReadOnlyCollection<TKey> keys, CancellationToken token) where TKey : notnull
+    {
+        var requested = new Dictionary<ByteString, TKey>(keys.Count);
+        foreach (var key in keys)
+        {
+            token.ThrowIfCancellationRequested();
+            requested.TryAdd(Encode(key), key);
+        }
+        var payload = new CollectionOfBytesValues();
+        payload.Values.Add(requested.Keys);
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.GetAll, CacheId = binding.Id, Message = Any.Pack(payload)
+        };
+        var rows = await binding.Connection.RequestBatchAsync(request, requested.Count, token).ConfigureAwait(false);
+        var result = new Dictionary<TKey, object?>(rows.Count);
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            var response = row.Message.Unpack<NamedCacheResponse>();
+            if (response.Type != ResponseType.Message || response.CacheId != binding.Id ||
+                response.Message == null || !response.Message.Is(BinaryKeyAndValue.Descriptor))
+            {
+                throw new InvalidDataException("Unexpected GetAll response type or cache ID.");
+            }
+            var entry = response.Message.Unpack<BinaryKeyAndValue>();
+            if (!requested.Remove(entry.Key, out var key))
+            {
+                throw new InvalidDataException("Unexpected or duplicate key in GetAll response.");
+            }
+            result.Add(key, SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+        }
+        return result;
+    }
+
+    public async Task PutAllAsync<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken token)
+        where TKey : notnull
+    {
+        var payload = new PutAllRequest();
+        var keys = new HashSet<ByteString>();
+        foreach (var (key, value) in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(key);
+            var binary = Encode(key);
+            if (!keys.Add(binary))
+            {
+                throw new ArgumentException("Duplicate serialized key.", nameof(entries));
+            }
+            payload.Entries.Add(new BinaryKeyAndValue { Key = binary, Value = Encode(value) });
+        }
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.PutAll, CacheId = binding.Id, Message = Any.Pack(payload)
+        };
+        await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+    }
+
+    public Task PutAsync(object key, object? value, long expiryMillis, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        return SendAsync(NamedCacheRequestType.Put,
-            new PutRequest { Key = Encode(key), Value = Encode(value) }, token, name);
+        var request = new PutRequest { Key = Encode(key), Value = Encode(value) };
+        if (expiryMillis != 0)
+        {
+            request.Ttl = expiryMillis;
+        }
+        return SendAsync(NamedCacheRequestType.Put, request, token, name);
+    }
+
+    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var encoded = Encode(key);
+        var request = new ExecuteRequest
+        {
+            Agent = Encode(ConditionalMutation.Create(expected, replacement)),
+            Keys = new KeysOrFilter { Key = encoded }
+        };
+        var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, name).ConfigureAwait(false);
+        try
+        {
+            var entry = response.Message.Unpack<BinaryKeyAndValue>();
+            if (entry.Key != encoded)
+            {
+                throw new InvalidDataException("Mismatched conditional mutation response key.");
+            }
+            return ConditionalMutation.Applied(entry.Value.IsEmpty ? null :
+                SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+        }
+        catch (Exception error)
+        {
+            throw new UncertainMutationException(name, error);
+        }
     }
 
     public Task RemoveAsync(object key, CancellationToken token)
@@ -209,8 +367,7 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
         return SendAsync(NamedCacheRequestType.Remove, new BytesValue { Value = Encode(key) }, token, name);
     }
 
-    private async Task<NamedCacheResponse> SendAsync(NamedCacheRequestType type, IMessage? payload,
-        CancellationToken token, string? mutation = null)
+    private async Task<GrpcSession.Binding> BindAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var binding = Volatile.Read(ref _binding);
@@ -225,6 +382,13 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
             binding = next;
         }
 
+        return binding;
+    }
+
+    private async Task<NamedCacheResponse> SendAsync(NamedCacheRequestType type, IMessage? payload,
+        CancellationToken token, string? mutation = null)
+    {
+        var binding = await BindAsync(token).ConfigureAwait(false);
         // Never retry after handing a request to a particular generation.
         var request = new NamedCacheRequest { Type = type, CacheId = binding.Id };
         if (payload != null)

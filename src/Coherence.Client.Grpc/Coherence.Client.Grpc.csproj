@@ -4,6 +4,8 @@
     <Description>gRPC provider for Oracle Coherence typed sessions.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ConditionalMutation.cs" Link="ConditionalMutation.cs" />
+    <Compile Include="../Shared/CacheAggregators.cs" Link="CacheAggregators.cs" />
     <None Remove="../../assets/nuget-client-readme.md" />
     <Content Include="README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Coherence.Client/Coherence.Client.csproj" />

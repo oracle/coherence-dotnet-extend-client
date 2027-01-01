@@ -37,6 +37,8 @@ public class ConnectionFaultTests
     [TestCase("disconnect")]
     [TestCase("dispose")]
     [TestCase("remove")]
+    [TestCase("batch")]
+    [TestCase("conditional")]
     public async Task LostWriteConfirmationIsNeverReplayed(string fault)
     {
         await using var link = new TestLink(fault == "timeout" ? "1500ms" : "10s");
@@ -52,8 +54,14 @@ public class ConnectionFaultTests
                 classic[key] = "original";
             }
             var reply = link.HoldReply();
-            Task mutation = fault == "remove" ? cache.RemoveAsync(key, source.Token)
-                : cache.PutAsync(key, "sent", source.Token);
+            Task mutation = fault switch
+            {
+                "remove" => cache.RemoveAsync(key, source.Token),
+                "conditional" => cache.TryAddAsync(key, "sent", source.Token),
+                "batch" => cache.PutAllAsync(new System.Collections.Generic.Dictionary<string, string>
+                    { [key] = "sent" }, source.Token),
+                _ => cache.PutAsync(key, "sent", source.Token)
+            };
             await reply.WaitAsync(Limit);
             if (fault == "remove")
             {
@@ -66,6 +74,8 @@ public class ConnectionFaultTests
             classic[key] = "later";
             switch (fault)
             {
+                case "batch":
+                case "conditional":
                 case "cancel":
                     source.Cancel();
                     break;
@@ -79,7 +89,7 @@ public class ConnectionFaultTests
             }
             await Check.ThatAsync(() => mutation.WaitAsync(Limit), Throws.TypeOf<UncertainMutationException>());
             Exception cause = mutation.Exception.InnerException.InnerException;
-            if (fault == "cancel")
+            if (fault is "cancel" or "batch" or "conditional")
             {
                 Assert.IsInstanceOf<OperationCanceledException>(cause);
             }
@@ -268,7 +278,7 @@ public class ConnectionFaultTests
     }
 
     /// <summary>Loopback bridge to the fixture's unfiltered POF proxy. No frame parsing.</summary>
-    private sealed class TestLink : IAsyncDisposable
+    internal sealed class TestLink : IAsyncDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();

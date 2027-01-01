@@ -10,17 +10,22 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 
 ## What the test exercises
 
-* Negotiate `CacheService` version 1, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
+* Return an immediate HTTP 401 from an in-process handler. Verify that connection startup preserves the gRPC authentication status even if the response arrives before the first write.
+* Negotiate `CacheService` version 2, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
+* Verify continuous count and sum with both providers. Negotiate a separate version 1 stream and check that it rejects continuous aggregation locally while readiness still works.
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
+* Send bulk writes in each direction. Check concurrent bulk replies with missing, repeated, composite and null-valued keys, server expiry and a lost bulk write acknowledgement.
+* Race conditional writers across providers, distinguish a stored null from an absent key and cancel a conditional insertion after the server applies it.
 * Read and update an instrumented Java `@PortableType` using a composite key. Java verifies the changes and the preservation of unknown fields, an intermediate type and a nested record.
 * Delay encrypted responses on a loopback relay during the mutual TLS run. After the classic client observes a write, cancel the wait, exceed the deadline or disconnect. Check that the client reports an uncertain outcome and that a newer write survives. A late reply must not complete a different request.
+* Clear, truncate and destroy a dedicated cache from each provider. Observe the other provider, verify handle retirement and reject stale destruction after reacquisition.
 * Confirm a server-side destroy event invalidates the old proxy. Reacquisition must allocate a new, ready proxy.
 * Close the stream with an unconfirmed mutation pending. Check concurrent reads share one new authenticated stream and an individual cancellation does not disrupt it. Also close the session during negotiation and while a write is outstanding.
 * Restart the Java gRPC proxy with its `tls-files` socket provider. An ephemeral CA issues distinct client and server certificates for the test. Check rejection of an untrusted server and a missing client identity, then run cache operations over mutual TLS. The trust policy is local to the test session. The runner removes the temporary keys when the test ends.
 
 ## Updating the wire definitions
 
-The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains four files from [Coherence CE at 25405df](https://github.com/oracle/coherence/tree/25405df553166412e0daefd866d68e21958aadb4/prj/coherence-grpc/src/main/proto).
+The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains four files from [Coherence CE 26.10](https://github.com/oracle/coherence/tree/23a7d3199a51e074e5507decc8b27b559fc86a4e/prj/coherence-grpc/src/main/proto), including CacheService v2 operation 29.
 
 * `proxy_service_v1.proto`
 * `proxy_service_messages_v1.proto`

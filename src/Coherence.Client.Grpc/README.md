@@ -27,9 +27,9 @@ await orders.RemoveAsync(42);
 
 ## Connection and cache lifetime
 
-Each session opens one bidirectional `ProxyService.subChannel` and negotiates `CacheService` version 1 with POF and the configured scope. The client requires an acknowledged heartbeat at startup and continues to check the stream periodically. It never switches providers. A terminal stream failure fails pending calls. A subsequent operation opens a replacement stream, negotiates the service again and acquires fresh cache IDs. Concurrent callers share this connection attempt. Cancelling one caller stops its wait. Disposing the session cancels the shared attempt. No operation is automatically resubmitted.
+Each session opens one bidirectional `ProxyService.subChannel` and negotiates `CacheService` versions 1 through 2 with POF and the configured scope. The client requires an acknowledged heartbeat at startup and continues to check the stream periodically. It never switches providers. A terminal stream failure fails pending calls. A subsequent operation opens a replacement stream, negotiates the service again and acquires fresh cache IDs. Concurrent callers share this connection attempt. Cancelling one caller stops its wait. Disposing the session cancels the shared attempt. No operation is automatically resubmitted.
 
-The proxy owns cache IDs for the lifetime of the stream. Local release invalidates a typed handle and preserves the cache. Reacquiring the same name can reuse its ID on that stream. After an explicit destruction event, release the old handle before reacquiring the cache. Dispose the session to close the stream and release the proxy's resources.
+The proxy owns cache IDs for the lifetime of the stream. Local release invalidates a typed handle and preserves the cache. Reacquiring the same name can reuse its ID on that stream. `DestroyAsync()` requires a live binding and sends the current cache ID without reconnecting. After a confirmed destroy, a lost destroy confirmation or an explicit destruction event, release the old handle before reacquiring the cache. The new handle uses a fresh proxy ID. Dispose the session to close the stream and release the proxy's resources.
 
 A missing mapping has `Found == false`. A stored null has `Found == true` and a null value. Cancellation or a deadline ends the local wait. If a put or remove loses its confirmation after dispatch, the client raises `UncertainMutationException` and never replays the request. Check the server state before deciding whether to write again.
 
@@ -57,12 +57,20 @@ Specifying TLS options with an HTTP address fails before connecting.
 | Operation | Typed Extend | Typed gRPC |
 | --- | --- | --- |
 | Ensure, get, put, remove, release, reacquire | Remote cache scheme | CacheService v1 |
+| Bulk reads and writes | GetAll and PutAll | Bounded GetAll replies and PutAll completion |
+| Per-entry expiry | Put expiry delay | Put TTL in milliseconds |
+| Conditional add, update and removal | Single-key Invoke | Single-key Invoke with the same POF processor |
 | Presence, stored nulls and evolvable POF | Supported | Supported |
 | Recovery after a broken connection | Next call | Next call |
 | Dispatched write without a reply | Uncertain outcome | Uncertain outcome |
-| Readiness and destruction | NamedCache v11 readiness and inferred closure in Phase 2A | CacheService v1 readiness and explicit destroy event, exposed through the Phase 2A contracts |
-| Tracing and continuous aggregation | Negotiated in Phase 2A | Outside this proof |
+| Clear and truncate | NamedCache clear, truncate from v6 | CacheService v1 clear and truncate |
+| Explicit destruction | CacheService by name on the active connection | CacheService v1 by cache ID |
+| Readiness and peer destruction | NamedCache v11 readiness and inferred closure | CacheService v1 readiness and explicit destroy event |
+| Continuous count and long sum | NamedCache v13 | CacheService v2 |
+| Tracing | Negotiated in Phase 2A | Outside this proof |
 | Endpoint selection | Cache XML and discovery | Direct HTTP/2 address |
+
+Use `RegisterContinuousAggregationAsync` with `ContinuousAggregations.Count()` or `ContinuousAggregations.LongSum()` from `Oracle.Coherence.Client.Processing`. A v1 connection rejects these calls locally. Storage members also need to support the definition. Equal definitions on the same cache share one registration across providers. Dispose a handle to stop using it locally. Only the owner should call `RemoveAsync` to remove it for everyone.
 
 ## Scope of the proof
 

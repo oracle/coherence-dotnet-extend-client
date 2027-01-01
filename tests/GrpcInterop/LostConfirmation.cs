@@ -22,7 +22,7 @@ internal static class LostConfirmation
     public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name,
         Action<SslClientAuthenticationOptions> tls)
     {
-        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", CloseReconnect })
+        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", CloseReconnect, "batch", "conditional" })
         {
             await VerifyOneAsync(endpoint, classic, name, fault, tls);
         }
@@ -61,13 +61,18 @@ internal static class LostConfirmation
             var cache = await session.GetCacheAsync<string, string>(name, token);
             using var caller = new CancellationTokenSource();
             hold.SetResult();
-            var write = cache.PutAsync(key, "sent", caller.Token);
+            Task write = fault switch
+            {
+                "batch" => cache.PutAllAsync(new Dictionary<string, string> { [key] = "sent" }, caller.Token),
+                "conditional" => cache.TryAddAsync(key, "sent", caller.Token),
+                _ => cache.PutAsync(key, "sent", caller.Token)
+            };
             while (!"sent".Equals(classic[key]))
             {
                 await Task.Delay(20, token);
             }
             classic[key] = Later;
-            if (fault == "cancel")
+            if (fault is "cancel" or "batch" or "conditional")
             {
                 await caller.CancelAsync();
             }
@@ -87,7 +92,7 @@ internal static class LostConfirmation
             }
             catch (UncertainMutationException e) when (fault switch
             {
-                "cancel" => e.InnerException is OperationCanceledException,
+                "cancel" or "batch" or "conditional" => e.InnerException is OperationCanceledException,
                 "deadline" => e.InnerException is TimeoutException,
                 _ => true
             })

@@ -12,6 +12,7 @@ using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Grpc;
 using Oracle.Coherence.Client.Grpc.Protocol;
+using Oracle.Coherence.Client.Processing;
 using Tangosol.IO;
 using Tangosol.IO.Pof;
 using Tangosol.Net;
@@ -42,10 +43,11 @@ catch (ArgumentException e) when (e.ParamName == "endpoint")
 var path = "tests/GrpcInterop/extend.xml";
 var init = GrpcProvider.CreateInit("", TimeSpan.FromSeconds(1));
 var timeout = TimeSpan.FromSeconds(10);
+await ImmediateRejection.VerifyAsync(endpoint, init, timeout);
 await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, timeout, default))
 {
     var info = connection.Negotiated;
-    Check(info.ProtocolVersion == 1 && !info.Uuid.IsEmpty, "Invalid negotiation");
+    Check(info.ProtocolVersion == 2 && !info.Uuid.IsEmpty, "Invalid negotiation");
     Console.WriteLine($"{Environment.Version} negotiated CacheService {info.ProtocolVersion} with CE {info.Version}");
     try
     {
@@ -77,6 +79,40 @@ await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, 
         Console.WriteLine("Rejected unsupported cache operation.");
     }
     await connection.PingAsync(default);
+}
+
+// Pin a separate, genuine v1 stream on the same proxy. Neither query nor
+// mutation can dispatch operation 29 on this connection.
+var legacy = init.Clone();
+legacy.ProtocolVersion = 1;
+await using (var v1 = await GrpcConnection.ConnectAsync(endpoint, legacy, timeout, default))
+{
+    Check(v1.Negotiated.ProtocolVersion == 1, "Expected CacheService v1");
+    int id = await v1.EnsureAsync("grpc-proof", default);
+    var request = new NamedCacheRequest { CacheId = id, Type = NamedCacheRequestType.ContinuousAggregation };
+    foreach (bool query in new[] { true, false })
+    {
+        try
+        {
+            if (query)
+            {
+                await v1.RequestAsync(request, default);
+            }
+            else
+            {
+                await v1.RequestBatchAsync(request, 0, default, "grpc-proof");
+            }
+            throw new InvalidDataException("A v2 operation was accepted on a v1 connection.");
+        }
+        catch (NotSupportedException)
+        {
+            // Local version rejection leaves the stream usable.
+        }
+    }
+    var ready = await v1.RequestAsync(new NamedCacheRequest
+        { CacheId = id, Type = NamedCacheRequestType.IsReady }, default);
+    Check(ready.Message.Unpack<Google.Protobuf.WellKnownTypes.BoolValue>().Value, "v1 readiness failed");
+    Console.WriteLine("Verified CacheService v1 readiness and rejected continuous aggregation.");
 }
 
 foreach (string reason in new[] { "protocol", "version" })
@@ -135,7 +171,14 @@ try
         await using (var grpc = await Coherence.CreateBuilder()
             .UseGrpc(endpoint, o => o.PofConfiguration = "tests/GrpcInterop/pof.xml").ConnectAsync())
         {
+            await CacheMaintenance.VerifyAsync(grpc, extend);
+            await CacheMaintenance.VerifyAsync(extend, grpc);
             await RoundTripParcel(extend, grpc, args[0], args[1]);
+            await CheckBatchAsync(extend, grpc);
+            await CheckBatchAsync(grpc, extend);
+            await CheckConditionalAsync(extend, grpc);
+            await CheckConditionalAsync(grpc, extend);
+            await CheckAggregationAsync(grpc, extend);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
             Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
@@ -179,6 +222,106 @@ try
 finally
 {
     CacheFactory.Shutdown();
+}
+
+static async Task CheckAggregationAsync(ICoherenceSession grpc, ICoherenceSession extend)
+{
+    string name = $"grpc-aggregate-{Guid.NewGuid():N}";
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var token = limit.Token;
+    var cache = await grpc.GetCacheAsync<int, long>(name, token);
+    var peer = await extend.GetCacheAsync<int, long>(name, token);
+    await peer.PutAsync(1, 10, token);
+    await using var count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count(), token);
+    await using var sum = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.LongSum(), token);
+    try
+    {
+        await using var shared = await peer.RegisterContinuousAggregationAsync(ContinuousAggregations.Count(), token);
+        Check(await count.AggregateAsync(token) == 1 && await sum.AggregateAsync(token) == 10, "Wrong initial aggregate");
+        await cache.PutAsync(2, 20, token);
+        Check(await shared.AggregateAsync(token) == 2, "Extend missed a gRPC update");
+        await shared.DisposeAsync();
+        await peer.PutAsync(1, 15, token);
+        Check(await count.AggregateAsync(token) == 2 && await sum.AggregateAsync(token) == 35, "Wrong updated aggregate");
+        await peer.RemoveAsync(1, token);
+        await cache.RemoveAsync(2, token);
+        Check(await count.AggregateAsync(token) == 0 && await sum.AggregateAsync(token) == null, "Wrong empty aggregate");
+    }
+    finally
+    {
+        await sum.RemoveAsync(token);
+        await count.RemoveAsync(token);
+    }
+    Console.WriteLine("Verified CacheService v2 continuous count and sum with an Extend peer.");
+}
+
+static async Task CheckConditionalAsync(ICoherenceSession writer, ICoherenceSession reader)
+{
+    const string name = "grpc-conditional";
+    var cache = await writer.GetCacheAsync<string, string?>(name);
+    var peer = await reader.GetCacheAsync<string, string?>(name);
+    string key = Guid.NewGuid().ToString();
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var token = limit.Token;
+    try
+    {
+        Check(!await cache.TryRemoveAsync(key, null, token), "Removed an absent mapping");
+        Check(!await cache.TryUpdateAsync(key, "invalid", null, token), "Updated an absent mapping");
+        Check(await cache.TryAddAsync(key, null, token), "Failed to insert null");
+        Check(!await peer.TryAddAsync(key, "invalid", token), "Overwrote a present null");
+        Check(await peer.GetAsync(key, token) == new CacheValue<string?>(true, null), "Lost a present null");
+        var race = await Task.WhenAll(cache.TryUpdateAsync(key, "first", null, token),
+            peer.TryUpdateAsync(key, "second", null, token));
+        Check(race[0] != race[1], "Concurrent updates did not have a single winner");
+        string winner = race[0] ? "first" : "second";
+        Check(!await cache.TryRemoveAsync(key, null, token), "Removed a different value");
+        Check(await cache.TryUpdateAsync(key, null, winner, token), "Failed to update to null");
+        Check(await cache.TryRemoveAsync(key, null, token), "Failed to remove present null");
+        Check(!(await peer.GetAsync(key, token)).Found, "Peer missed conditional removal");
+        Console.WriteLine("Verified atomic conditional writes, present null and a cross-provider race.");
+    }
+    finally
+    {
+        await cache.RemoveAsync(key);
+    }
+}
+
+static async Task CheckBatchAsync(ICoherenceSession writer, ICoherenceSession reader)
+{
+    string name = "grpc-batch-" + Guid.NewGuid().ToString("N");
+    var source = await writer.GetCacheAsync<int, string?>(name);
+    var peer = await reader.GetCacheAsync<int, string?>(name);
+    using var classic = CacheFactory.GetCache(name);
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    var token = limit.Token;
+    try
+    {
+        var entries = Enumerable.Range(1, 24).ToDictionary(i => i, i => i == 1 ? null : i.ToString());
+        await source.PutAllAsync(entries, token);
+        Check(classic.Contains(1) && classic[1] == null, "The bulk write lost a null");
+        var keys = entries.Keys.Append(1).Append(99).ToArray();
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
+        {
+            var result = await peer.GetAllAsync(keys, token);
+            Check(result.Count == entries.Count && entries.All(e => result[e.Key] == e.Value),
+                "Incomplete or miscorrelated GetAll");
+            Check(!result.ContainsKey(99), "GetAll returned an absent key");
+        }));
+        Check((await peer.GetAllAsync(new[] { 99 }, token)).Count == 0, "Expected no GetAll frames");
+        await source.PutWithExpiryAsync(99, "short", TimeSpan.FromSeconds(1), token);
+        Check((await peer.GetAsync(99, token)).Value == "short", "Missing expiring entry");
+        while ((await peer.GetAsync(99, token)).Found)
+        {
+            await Task.Delay(50, token);
+        }
+        await source.PutWithExpiryAsync(99, "keep", Timeout.InfiniteTimeSpan, token);
+        Check((await peer.GetAsync(99, token)).Value == "keep", "Missing non-expiring entry");
+        Console.WriteLine("Verified cross-provider bulk presence, concurrent reads and server expiry.");
+    }
+    finally
+    {
+        classic.Clear();
+    }
 }
 
 static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, TimeSpan timeout)
@@ -236,6 +379,25 @@ static async Task RoundTripParcel(ICoherenceSession extend, ICoherenceSession gr
         await first.PutAsync(key, item);
         var changed = (await second.GetAsync(key)).Value ?? throw new InvalidDataException("Missing Extend parcel");
         Check(changed.Name == "updated", "Lost the base update");
+        var sameKey = new Model.Asset { Name = key.Name, Number = key.Number };
+        foreach (var cache in new[] { first, second })
+        {
+            var batch = await cache.GetAllAsync(new[] { key, sameKey });
+            Check(ReferenceEquals(key, batch.Keys.Single()) && batch[key].Name == "updated",
+                "Lost the original composite key or portable value");
+            try
+            {
+                await cache.PutAllAsync(new Dictionary<Model.Asset, Model.Parcel>
+                {
+                    [key] = changed, [sameKey] = changed
+                });
+                throw new InvalidDataException("A bulk write accepted duplicate serialized keys.");
+            }
+            catch (ArgumentException)
+            {
+                // Two CLR references can identify a single Java mapping.
+            }
+        }
         changed.Weight = 29;
         await second.PutAsync(key, changed);
         var result = classic[key] as Model.Parcel ?? throw new InvalidDataException("Missing gRPC parcel");

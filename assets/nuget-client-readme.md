@@ -22,6 +22,32 @@ await orders.RemoveAsync(42L);
 
 Use an Extend XML configuration mapping the cache to a `remote-cache-scheme`. A file path or an assembly resource URI is accepted. The session loads its own cache factory and connects to the proxy on first acquisition. Set finite connection and request timeouts in the XML. When using a scope, configure NameService discovery and an unqualified proxy name. The client prefixes the proxy name once.
 
+## Bulk operations and expiry
+
+```csharp
+await orders.PutAllAsync(new Dictionary<long, string> { [1] = "paid", [2] = "placed" });
+var found = await orders.GetAllAsync(new long[] { 1, 2, 3 });
+await orders.PutWithExpiryAsync(2, "pending", TimeSpan.FromMinutes(15));
+```
+
+Both providers send one request per nonempty batch. `GetAllAsync` returns the original keys for found entries, including mappings to null. Missing keys are omitted. For repeated serialized keys a read returns the first key object. Bulk writes reject duplicate serialized keys before dispatch. Use a stable key type whose equality matches its serialized identity. Choose a bounded batch size because each provider buffers results until completion.
+
+`PutAllAsync` uses the cache default expiry. A bulk write is not transactional. If it loses confirmation, check each mapping before deciding whether to retry. The client never replays a dispatched write automatically.
+
+`PutWithExpiryAsync` sets a server-side lifetime for one entry. Positive times round up to milliseconds. `TimeSpan.Zero` selects the configured default and `Timeout.InfiniteTimeSpan` requests no expiration. Other negative values raise `ArgumentOutOfRangeException`. A cancellation token controls the local wait independently of the entry lifetime.
+
+## Conditional writes
+
+```csharp
+bool created = await orders.TryAddAsync(42L, "placed");
+bool paid = await orders.TryUpdateAsync(42L, newValue: "paid", comparisonValue: "placed");
+bool removed = await orders.TryRemoveAsync(42L, comparisonValue: "paid");
+```
+
+Each call runs a single entry processor on the server. `TryAddAsync` requires an absent key. A stored null counts as present and can be matched by passing null as the comparison value to `TryUpdateAsync` or `TryRemoveAsync`. Comparisons use the server's equality semantics for the deserialized values. Use types with a suitable Java equality implementation.
+
+A failed precondition returns `false`. A server rejection raises an error. A lost confirmation raises `UncertainMutationException`. Reconcile the current state before deciding whether to retry.
+
 ## Session POF registrations
 
 Each session builds a private copy of the application's POF configuration at connection time. To replace that configuration, supply a POF XML resource with `UsePof`. Include the Coherence system types in your resource. You can also add individual types to the registry.
@@ -51,7 +77,7 @@ Java needs tracing enabled with the W3C Trace Context propagator to correlate sp
 
 ## Readiness and cache lifetime
 
-Use `await orders.IsReadyAsync(cancellationToken)` to ask whether the cache can serve requests. A running proxy can return `false` while the cluster has no storage members. Readiness requires NamedCache protocol version 11. An older proxy raises `NotSupportedException` before any readiness request goes on the wire. The provider checks the version negotiated on each new connection. Treat transport errors and cancellation separately from a `false` response.
+Use `await orders.IsReadyAsync(cancellationToken)` to ask whether the cache can serve requests. A running proxy can return `false` while the cluster has no storage members. Readiness requires Extend NamedCache version 11 or gRPC CacheService version 1. An older Extend proxy raises `NotSupportedException` before any readiness request goes on the wire. The provider checks the version negotiated on each new connection. Treat transport errors and cancellation separately from a `false` response.
 
 The following properties read local state without connecting to a server.
 
@@ -59,6 +85,18 @@ The following properties read local state without connecting to a server.
 - `IsDestroyed` is nullable. Extend reports `false` on an open cache channel. It infers `true` when the proxy closes that channel without a cause while the connection is still live. Extend carries no explicit destruction flag, so another graceful peer closure of the cache channel is indistinguishable from destruction. A close with an error, a dropped connection, a failed reconnect or a local release alone leaves the state unknown (`null`).
 
 If the proxy reports destruction, operations on that handle throw `InvalidOperationException`. To allow creation of a new cache with the same name, explicitly release the old handle and call `GetCacheAsync` again.
+
+## Clearing, truncating and destroying a cache
+
+Both providers support three explicit cluster-wide operations. Use them only when you own the data and have coordinated with other clients.
+
+| Method | Effect |
+| --- | --- |
+| `ClearAsync()` | Remove all entries with normal removal notifications. |
+| `TruncateAsync()` | Empty the cache without per-entry removal notifications. Extend requires NamedCache v6 or later. |
+| `DestroyAsync()` | Destroy the cache and invalidate all handles to it. Release your handle before opening a replacement. |
+
+Destroy requires a live cache binding and never reconnects to find another one. Extend addresses destruction by name on the current CacheService connection. Callers must prevent other sessions from destroying and recreating that name concurrently. A confirmed destroy sets `IsDestroyed` to true. A lost confirmation after dispatch raises `UncertainMutationException` for all three methods. Reconcile the outcome before retrying. After an uncertain destroy, the handle refuses further operations even if no destruction event has arrived.
 
 ## Continuous aggregation
 
@@ -84,7 +122,7 @@ Storage members build partial results at registration and update them as entries
 
 **Ownership matters.** Equal definitions on one cache share one cluster-wide registration, including across sessions. Only the owner should call `RemoveAsync`, which invalidates the registration for everyone. Disposing the handle, releasing the cache or closing the session only stops that caller's access. Remove an owned registration before releasing its cache. A reconnect can query an existing registration but never registers it again automatically. If a registration or removal loses confirmation after dispatch, `UncertainMutationException` indicates an unknown outcome.
 
-Extend checks for NamedCache protocol version 13 on the current channel. The service checks the advertised capability of its storage members. Unsupported operations raise `NotSupportedException`. Ordinary cache access remains available on older proxies.
+Continuous aggregation requires Extend NamedCache version 13 or gRPC CacheService version 2. Both providers check the current connection and raise `NotSupportedException` on older protocols. Ordinary cache access remains available. The service separately checks the capabilities of its storage members. The gRPC proxy can report a service rejection as an operation error even when the protocol supports the request.
 
 ## Results and cancellation
 
