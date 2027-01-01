@@ -80,10 +80,12 @@ jobs:
         }
 
   extend-readiness:
-    name: Extend readiness and recovery on ${{ matrix.os }}
+    name: Extend lifecycle and tracing on ${{ matrix.os }}
     needs: resolve-releases
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
     strategy:
       fail-fast: false
       matrix:
@@ -100,14 +102,22 @@ jobs:
         distribution: 'oracle'
         java-version: '21'
     - name: Run Extend readiness and recovery on .NET 10 and 11
-      env:
-        COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
+      id: readiness
       shell: pwsh
       run: |
         if ($IsWindows) {
           python tests/scripts/test-extend-readiness.py
         } else {
           python3 tests/scripts/test-extend-readiness.py
+        }
+    - name: Test Extend tracing with Java on .NET 10 and 11
+      if: ${{ !cancelled() && (steps.readiness.outcome == 'success' || steps.readiness.outcome == 'failure') }}
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-extend-tracing.py
+        } else {
+          python3 tests/scripts/test-extend-tracing.py
         }
 
   test:
