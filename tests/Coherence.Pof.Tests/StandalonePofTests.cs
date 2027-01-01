@@ -24,7 +24,9 @@ public class StandalonePofTests
         {
             null, true, false, byte.MinValue, byte.MaxValue, short.MinValue, short.MaxValue,
             int.MinValue, -8193, -8192, -65, -64, -1, 0, 22, 23, 63, 64, 8191, 8192, int.MaxValue,
-            long.MinValue, -1L, 0L, 1L << 62, long.MaxValue, "", "coherence", "a\0b🌍", new string('é', 64)
+            long.MinValue, -1L, 0L, 1L << 62, long.MaxValue, '\0', 'é', '新', '\uffff',
+            -0.0f, 1.5f, float.NegativeInfinity, -0.0, -0.5, double.PositiveInfinity,
+            "", "coherence", "a\0b🌍", new string('é', 64)
         };
         foreach (object value in values)
         {
@@ -54,6 +56,35 @@ public class StandalonePofTests
         var payload = PofScalar.Serialize(boundaries, encoding);
         Assert.AreEqual(boundaries, PofScalar.Deserialize(payload));
     }
+
+    [Test]
+    public void PreservesJavaCodeUnitsAndCanonicalizesNaNs()
+    {
+        foreach (char unit in new[] { '\0', '\u007f', '\u0080', '\u07ff', '\u0800', '\ud800', '\udfff', '\uffff' })
+        {
+            Assert.AreEqual(unit, PofScalar.Deserialize(PofScalar.Serialize(unit)));
+        }
+        Assert.AreEqual("447FC00000", Convert.ToHexString(PofScalar.Serialize(BitConverter.Int32BitsToSingle(-1))));
+        Assert.AreEqual("457FF8000000000000", Convert.ToHexString(PofScalar.Serialize(BitConverter.Int64BitsToDouble(-1))));
+        Assert.AreEqual(double.PositiveInfinity, PofScalar.Deserialize(new byte[] { 0x65 }));
+        Assert.AreEqual(double.NegativeInfinity, PofScalar.Deserialize(new byte[] { 0x66 }));
+        Assert.AreEqual(double.NaN, PofScalar.Deserialize(new byte[] { 0x67 }));
+    }
+
+    [TestCase("4D80")]
+    [TestCase("4DC080")]
+    [TestCase("4DC241")]
+    [TestCase("4DE09FBF")]
+    [TestCase("4DEFA041")]
+    [TestCase("4DF09F8C8D")]
+    public void RejectsMalformedJavaCodeUnit(string hex) =>
+        Assert.Throws<InvalidDataException>(() => PofScalar.Deserialize(Convert.FromHexString(hex)));
+
+    [TestCase("4DEDA0")]
+    [TestCase("44FFFFFF")]
+    [TestCase("45FFFFFFFFFFFFFF")]
+    public void RejectsTruncatedScalar(string hex) =>
+        Assert.Throws<EndOfStreamException>(() => PofScalar.Deserialize(Convert.FromHexString(hex)));
 
     [TestCase("4E01C0")]
     [TestCase("4E02EDA0")]

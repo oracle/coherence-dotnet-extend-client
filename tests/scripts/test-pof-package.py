@@ -19,6 +19,33 @@ def run(*args):
     subprocess.run(args, cwd=ROOT, check=True)
 
 
+def instrument_models(jars, work, app):
+    # Older distributions provide PortableTypeSerializer but no bytecode generator.
+    # Keep the manual hierarchy proof on every line. If the generator is available,
+    # any instrumentation, source generation or Java readback failure must fail CI.
+    generator = "com.tangosol.io.pof.generator.PortableTypeGenerator"
+    for jar in jars.split(os.pathsep):
+        with ZipFile(jar) as archive:
+            if generator.replace(".", "/") + ".class" in archive.namelist():
+                break
+    else:
+        print("No PortableTypeGenerator in this distribution. Testing manual flat and nested models.", flush=True)
+        return None
+
+    models = ROOT / "tests/PortableTypes"
+    for version in ("v1", "v2"):
+        classes = work / version
+        classes.mkdir()
+        run("javac", "-proc:none", "-cp", jars, "-d", classes, *sorted((models / version).glob("*.java")))
+        run("java", "-cp", jars, generator, classes)
+        run("java", "-cp", jars + os.pathsep + str(classes), "tools/portable-type/GeneratePortableTypes.java",
+            "--standalone", app / f"{version}.g.cs", f"Model.{version}", "sample.Parcel")
+    cp = jars + os.pathsep + str(work / "v2")
+    run("javac", "-proc:none", "-cp", cp, "-d", work / "v2", models / "Interop.java")
+    run("java", "-cp", cp, "sample.Interop", "write", work / "java.pof")
+    return cp
+
+
 def main():
     jars = (ROOT / "tests/test-server/target/fixture-classpath.txt").read_text().strip()
     with tempfile.TemporaryDirectory() as temp:
@@ -39,6 +66,7 @@ def main():
 
         app = work / "consumer"
         shutil.copytree(ROOT / "tests/PofConsumer", app, ignore=shutil.ignore_patterns("bin", "obj"))
+        models = instrument_models(jars, work, app)
         run("dotnet", "build", app, "-c", "Release", "-m:1", "--source", feed,
             f"-p:RestorePackagesPath={work / 'cache'}", f"-p:PofVersion={version}")
         assets = json.loads((app / "obj/project.assets.json").read_text(encoding="utf-8-sig"))
@@ -46,13 +74,17 @@ def main():
             raise RuntimeError(f"Unexpected package dependencies: {list(assets['libraries'])}")
 
         vectors = work / "java.txt"
-        run("javac", "-proc:none", "-cp", jars, "-d", work, app / "PofVectors.java")
+        run("javac", "-proc:none", "-cp", jars, "-d", work, app / "PofVectors.java", app / "PofModels.java")
         java = ("java", "-cp", str(work) + os.pathsep + jars, "PofVectors")
         run(*java, "write", vectors)
         results = []
         for tfm in FRAMEWORKS:
             result = work / f"{tfm}.txt"
-            run("dotnet", app / "bin/Release" / tfm / "PofConsumer.dll", vectors, result)
+            edited = work / f"{tfm}.pof"
+            args = [work / "java.pof", edited] if models else []
+            run("dotnet", app / "bin/Release" / tfm / "PofConsumer.dll", vectors, result, *args)
+            if models:
+                run("java", "-cp", models, "sample.Interop", "verify", edited)
             results.append(result)
         run(*java, "verify", *results)
 
