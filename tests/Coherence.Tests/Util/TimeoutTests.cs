@@ -58,23 +58,21 @@ namespace Tangosol.Util
                     Assert.IsTrue(ThreadTimeout.RemainingTimeoutMillis > 0);
                     Assert.IsFalse(ThreadTimeout.IsTimedOut);
                     Assert.IsFalse(Blocking.Wait(o, 1000));
-                    // TODO: At this point, the thread should time out, and RemainingTimeoutMillis should be 0.
-                    // Occasionally, this doesn't happen—probably due to .NET ticks being rounded
-                    // to milliseconds, which causes a loss of precision — so RemainingTimeoutMillis
-                    // ends up with the value 1.
-                    Assert.GreaterOrEqual(1, ThreadTimeout.RemainingTimeoutMillis);
-                    // Assert.IsTrue(ThreadTimeout.IsTimedOut);
+                    // The timed wait can return a tick early. Only observing expiry
+                    // requests the interrupt, so wait for that observation first.
+                    bool expired = SpinWait.SpinUntil(() => ThreadTimeout.IsTimedOut, 1000);
                     try
                     {
                         // use Monitor.Wait() instead of Blocking.Wait() to show that
                         // ThreadTimeout.RemainingTimeoutMillis interrupted the thread
-                        Monitor.Wait(o);
-                        Assert.Fail();
+                        Monitor.Wait(o, 1000);
+                        Assert.Fail("The timeout did not interrupt the next monitor wait.");
                     }
                     catch (ThreadInterruptedException)
                     {
                         exceptionCaught = true;
                     }
+                    Assert.IsTrue(expired);
                     Assert.IsTrue(exceptionCaught);
                 }
                 Assert.AreEqual(ThreadTimeout.RemainingTimeoutMillis, Int32.MaxValue);
