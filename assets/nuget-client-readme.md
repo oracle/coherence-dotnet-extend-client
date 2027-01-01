@@ -111,7 +111,7 @@ var value = Extractors.Identity<long>();
 var range = value.AtLeast(100).And(value.LessThan(500));
 int count = await amounts.AggregateAsync(Aggregations.Count(), range);
 long? total = await amounts.AggregateAsync(Aggregations.LongSum(), range);
-var orders = await amounts.QueryOrderedAsync(range, 1000,
+var matches = await amounts.QueryOrderedAsync(range, 1000,
     (left, right) => right.Value.CompareTo(left.Value));
 ```
 
@@ -131,7 +131,7 @@ await foreach (var page in amounts.ScanPagesAsync(pageSize: 128, cancellationTok
 }
 ```
 
-A scan visits all mappings in server order using an opaque continuation cookie. Public pages contain at most `pageSize` entries. The proxy independently decides how many entries to send per transfer. A transfer above `maxTransferRows` (default 65,536) fails the enumeration. Both bounds count rows, so choose them with value size in mind. Scans have no snapshot or ordering guarantee across concurrent changes. Cancellation, release and connection failure stop the scan. A fresh enumeration starts from the beginning.
+A scan visits all mappings using an opaque server continuation cookie. Public pages contain at most `pageSize` entries. The proxy independently decides how many entries to send per transfer. A transfer above `maxTransferRows` (default 65,536) fails the enumeration. Both bounds count rows, so choose them with value size in mind. The scan is unordered. Concurrent changes can affect which entries are observed. Cancellation, release and connection failure stop the scan. A fresh enumeration starts from the beginning.
 
 ## Continuous aggregation
 
