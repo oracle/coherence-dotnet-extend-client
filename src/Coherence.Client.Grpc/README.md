@@ -60,6 +60,8 @@ Specifying TLS options with an HTTP address fails before connecting.
 | Bulk reads and writes | GetAll and PutAll | Bounded GetAll replies and PutAll completion |
 | Per-entry expiry | Put expiry delay | Put TTL in milliseconds |
 | Conditional add, update and removal | Single-key Invoke | Single-key Invoke with the same POF processor |
+| Extract, increment and multiply | Present-filtered Invoke | Single-key Invoke with the same presence check |
+| Process a collection of keys | InvokeAll with one response per distinct key | Invoke with a key collection and bounded result stream |
 | Presence, stored nulls and evolvable POF | Supported | Supported |
 | Recovery after a broken connection | Next call | Next call |
 | Dispatched write without a reply | Uncertain outcome | Uncertain outcome |

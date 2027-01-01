@@ -7,6 +7,7 @@
 using System.Collections;
 
 using Oracle.Coherence.Client.Processing;
+using Tangosol.Net.Cache;
 using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
@@ -20,7 +21,7 @@ using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRe
 namespace Oracle.Coherence.Client.Extend;
 
 internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
-    : ICacheTransport
+    : ProcessorDispatch, ICacheTransport, IProcessorTransport
 {
     private readonly Lock _gate = new();
     private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
@@ -266,19 +267,56 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
-        CacheValue<object?> replacement, CancellationToken token)
+    public async Task<IReadOnlyDictionary<TKey, TResult>> InvokeAllAsync<TKey, TResult>(IReadOnlyCollection<TKey> keys,
+        ProcessorDefinition definition, CancellationToken token) where TKey : notnull
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var batch = new ProcessorBatch<Binary, TKey, TResult>(keys,
+            key => (Binary)endpoint.Cache.KeyToBinaryConverter.Convert(key), token, Undecorate);
+        var request = (InvokeAllRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeAllRequest.TYPE_ID);
+        request.Keys = batch.Keys;
+        request.Processor = CacheProcessors.CreateBatch(definition);
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var status = (Request.RequestStatus)endpoint.Channel.Send(request);
+            var response = await status.WaitForResponseAsync(token).ConfigureAwait(false);
+            if (response.Result is not IDictionary entries || entries.Count != batch.Keys.Count)
+            {
+                throw new InvalidDataException("Expected one processor result per requested key.");
+            }
+            foreach (DictionaryEntry entry in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.Key is not Binary key)
+                {
+                    throw new InvalidDataException("Invalid processor result key.");
+                }
+                batch.Receive(key, endpoint.Cache.FromBinaryConverter.Convert(entry.Value));
+            }
+            return batch.Complete();
+        }
+        catch (Exception error) when (definition.Mutates &&
+            request.Status is Request.RequestStatus { DispatchStarted: true })
+        {
+            // Even a server error can follow successful changes to other keys.
+            throw new UncertainMutationException(endpoint.Cache.CacheName, error);
+        }
+    }
+
+    protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+        Func<object?, TResult> read, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
         var request = (InvokeRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeRequest.TYPE_ID);
         request.Key = endpoint.Cache.KeyToBinaryConverter.Convert(key);
-        request.Processor = ConditionalMutation.Create(expected, replacement);
-        var result = await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+        request.Processor = processor;
+        var result = await SendAsync(endpoint, request, mutation, token).ConfigureAwait(false);
         try
         {
-            return ConditionalMutation.Applied(endpoint.Cache.FromBinaryConverter.Convert(result));
+            return read(endpoint.Cache.FromBinaryConverter.Convert(result));
         }
-        catch (Exception error)
+        catch (Exception error) when (mutation)
         {
             throw new UncertainMutationException(endpoint.Cache.CacheName, error);
         }

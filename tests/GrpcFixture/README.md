@@ -23,6 +23,9 @@ The test checks the restored dependency graph, copied assemblies, public key tok
 
 ## What the test exercises
 
+* Invoke scalar and portable-model extractors, distinguish stored null from absence and race atomic 64-bit updates across providers. Cancel a gRPC increment after classic Extend observes the change and verify there is no replay.
+
+* Process duplicate and missing keys in one request, including null and composite results. Race batches across both providers, check errors on mixed data and cancel a dispatched batch with its reply held.
 * Return an immediate HTTP 401 from an in-process handler. Verify that connection startup preserves the gRPC authentication status even if the response arrives before the first write.
 * Negotiate `CacheService` version 2, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
 * Create an ordered index, run bounded filtered queries and one-shot aggregates, and scan the same mappings on both transports. Check stored nulls, overflow and index updates.

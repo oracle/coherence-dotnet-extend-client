@@ -33,6 +33,7 @@
 
   <ItemGroup>
     <Compile Include="../Shared/QueryScan.cs" Link="QueryScan.cs" />
+    <Compile Include="../Shared/ProcessorChecks.cs" Link="ProcessorChecks.cs" />
     <ProjectReference Include="..\..\src\Coherence.SessionStore\Coherence.SessionStore.csproj" />
     <ProjectReference Include="..\..\src\Coherence\Coherence.csproj" />
     <ProjectReference Include="..\..\src\Coherence.Client.Extend\Coherence.Client.Extend.csproj" />

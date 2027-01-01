@@ -9,6 +9,7 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Grpc.Protocol;
 using Oracle.Coherence.Client.Processing;
+using Tangosol.Net.Cache;
 using Tangosol.Util;
 using Tangosol.Util.Filter;
 using Tangosol.IO.Pof;
@@ -163,7 +164,7 @@ internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
 }
 
 internal sealed partial class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
-    : ICacheTransport
+    : ProcessorDispatch, ICacheTransport, IProcessorTransport
 {
     private GrpcSession.Binding _binding = first;
 
@@ -334,28 +335,62 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         return SendAsync(NamedCacheRequestType.Put, request, token, name);
     }
 
-    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
-        CacheValue<object?> replacement, CancellationToken token)
+    public async Task<IReadOnlyDictionary<TKey, TResult>> InvokeAllAsync<TKey, TResult>(IReadOnlyCollection<TKey> keys,
+        ProcessorDefinition definition, CancellationToken token) where TKey : notnull
+    {
+        var batch = new ProcessorBatch<ByteString, TKey, TResult>(keys, key => Encode(key), token);
+        var encoded = new CollectionOfBytesValues();
+        encoded.Values.Add(batch.Keys);
+        var payload = new ExecuteRequest
+        {
+            Agent = Encode(CacheProcessors.CreateBatch(definition)),
+            Keys = new KeysOrFilter { Keys = encoded }
+        };
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.Invoke, CacheId = binding.Id, Message = Any.Pack(payload)
+        };
+        var replies = await binding.Connection.RequestBatchAsync(request, batch.Keys.Count, token,
+            definition.Mutates ? name : null).ConfigureAwait(false);
+        try
+        {
+            foreach (var reply in replies)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = Payload(reply, binding.Id, allowMissingId: true).Unpack<BinaryKeyAndValue>();
+                batch.Receive(row.Key, Decode(row.Value));
+            }
+            return batch.Complete();
+        }
+        catch (Exception error) when (definition.Mutates)
+        {
+            throw new UncertainMutationException(name, error);
+        }
+    }
+
+    protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+        Func<object?, TResult> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var encoded = Encode(key);
         var request = new ExecuteRequest
         {
-            Agent = Encode(ConditionalMutation.Create(expected, replacement)),
+            Agent = Encode(processor),
             Keys = new KeysOrFilter { Key = encoded }
         };
-        var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, name).ConfigureAwait(false);
+        var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, mutation ? name : null).ConfigureAwait(false);
         try
         {
             var entry = response.Message.Unpack<BinaryKeyAndValue>();
             if (entry.Key != encoded)
             {
-                throw new InvalidDataException("Mismatched conditional mutation response key.");
+                throw new InvalidDataException("Mismatched processor response key.");
             }
-            return ConditionalMutation.Applied(entry.Value.IsEmpty ? null :
+            return read(entry.Value.IsEmpty ? null :
                 SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
         }
-        catch (Exception error)
+        catch (Exception error) when (mutation)
         {
             throw new UncertainMutationException(name, error);
         }

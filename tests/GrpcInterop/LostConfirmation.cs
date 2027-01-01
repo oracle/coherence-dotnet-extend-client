@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Net.Security;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Grpc;
+using Oracle.Coherence.Client.Processing;
 using ClassicCache = Tangosol.Net.INamedCache;
 
 namespace GrpcInterop;
@@ -22,7 +23,9 @@ internal static class LostConfirmation
     public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name,
         Action<SslClientAuthenticationOptions> tls)
     {
-        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", CloseReconnect, "batch", "conditional" })
+        string[] faults = ["cancel", "deadline", "disconnect", "dispose", CloseReconnect,
+            "batch", "conditional", "processor", "processor-batch"];
+        foreach (string fault in faults)
         {
             await VerifyOneAsync(endpoint, classic, name, fault, tls);
         }
@@ -58,6 +61,37 @@ internal static class LostConfirmation
         Task CloseAsync() => closing ??= session.DisposeAsync().AsTask();
         try
         {
+            if (fault is "processor" or "processor-batch")
+            {
+                var numbers = await session.GetCacheAsync<string, long>(name, token);
+                classic[key] = 40L;
+                using var cancellation = new CancellationTokenSource();
+                hold.SetResult();
+                Task increment = fault == "processor-batch"
+                    ? numbers.InvokeAllAsync([key, key + "-missing"], Processors.Increment(2), cancellation.Token)
+                    : numbers.InvokeAsync(key, Processors.Increment(2), cancellation.Token);
+                while (!42L.Equals(classic[key]))
+                {
+                    await Task.Delay(20, token);
+                }
+                await cancellation.CancelAsync();
+                try
+                {
+                    await increment.WaitAsync(token);
+                    throw new InvalidDataException("An unconfirmed increment reported success.");
+                }
+                catch (UncertainMutationException e) when (e.InnerException is OperationCanceledException)
+                {
+                    Console.WriteLine($"Uncertain gRPC write after {fault} cancellation.");
+                }
+                classic[key] = 50L;
+                resume.SetResult();
+                if (await numbers.GetAsync(key, token) != new CacheValue<long>(true, 50L))
+                {
+                    throw new InvalidDataException("Late processor reply or replay changed the observed value.");
+                }
+                return;
+            }
             var cache = await session.GetCacheAsync<string, string>(name, token);
             using var caller = new CancellationTokenSource();
             hold.SetResult();

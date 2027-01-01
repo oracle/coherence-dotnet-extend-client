@@ -31,8 +31,9 @@ internal sealed class GrpcConnection : IAsyncDisposable
 
     // A bulk read can return at most one row per requested key. A bulk write
     // sends only Complete. Never pass partial results to the caller.
-    private sealed class Batch(int limit)
+    private sealed class Batch(int limit, bool invoke)
     {
+        internal bool IsInvoke => invoke;
         internal List<ProxyResponse> Rows { get; } = new();
 
         internal bool TryAdd(ProxyResponse response)
@@ -241,7 +242,7 @@ internal sealed class GrpcConnection : IAsyncDisposable
         int limit, CancellationToken token, string? mutation = null)
     {
         RequireSupportedOperation(request.Type);
-        var batch = new Batch(limit);
+        var batch = new Batch(limit, request.Type == NamedCacheRequestType.Invoke);
         await SendAsync(new ProxyRequest { Message = Any.Pack(request) }, mutation, token, batch).ConfigureAwait(false);
         return batch.Rows;
     }
@@ -349,7 +350,10 @@ internal sealed class GrpcConnection : IAsyncDisposable
             if (response.Error != null)
             {
                 _pending.Remove(response.Id);
-                pending.Completion.TrySetException(new InvalidOperationException(response.Error.Message));
+                var error = new InvalidOperationException(response.Error.Message);
+                // A failed multi-key processor can have committed a subset of its changes.
+                pending.Completion.TrySetException(pending.Responses is { IsInvoke: true }
+                    ? pending.LostConfirmation(error) : error);
                 return;
             }
             if (response.Message != null && pending.Request.Message != null)
