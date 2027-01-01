@@ -27,7 +27,7 @@ internal sealed partial class GrpcCache : IQueryTransport
             Type = NamedCacheRequestType.QueryEntries, CacheId = binding.Id, Message = Any.Pack(payload)
         };
         var replies = await binding.Connection.RequestBatchAsync(request, limit, token).ConfigureAwait(false);
-        return ReadEntries<TKey, TValue>(replies, 0, binding.Id, limit, token);
+        return ReadEntries<TKey, TValue>(replies, binding.Id, limit, token, scan: false);
     }
 
     public async IAsyncEnumerable<List<KeyValuePair<TKey, TValue>>> ScanAsync<TKey, TValue>(
@@ -61,28 +61,36 @@ internal sealed partial class GrpcCache : IQueryTransport
                 throw new InvalidDataException("The gRPC scan cookie did not advance.");
             }
             cookie = next;
-            yield return ReadEntries<TKey, TValue>(replies, 1, binding.Id, maxTransferRows, token);
+            yield return ReadEntries<TKey, TValue>(replies, binding.Id, maxTransferRows, token, scan: true);
         }
         while (!cookie.IsEmpty);
     }
 
     private List<KeyValuePair<TKey, TValue>> ReadEntries<TKey, TValue>(IReadOnlyList<ProxyResponse> replies,
-        int start, int id, int limit, CancellationToken token) where TKey : notnull
+        int id, int limit, CancellationToken token, bool scan) where TKey : notnull
     {
         var rows = new QueryRows<TKey, TValue>(limit);
-        for (int i = start; i < replies.Count; i++)
+        var keys = new HashSet<ByteString>();
+        for (int i = scan ? 1 : 0; i < replies.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var entry = Payload(replies[i], id).Unpack<BinaryKeyAndValue>();
+            // Java's PageOfEntries cookie identifies the cache, but completeMapStream
+            // can omit the ID on its rows. The outer request ID is always correlated.
+            var entry = Payload(replies[i], id, allowMissingId: scan).Unpack<BinaryKeyAndValue>();
+            if (entry.Key.IsEmpty || !keys.Add(entry.Key))
+            {
+                throw new InvalidDataException("Missing or duplicate binary query key.");
+            }
             rows.Add(Decode(entry.Key), Decode(entry.Value));
         }
         return rows.Entries;
     }
 
-    private static Any Payload(ProxyResponse reply, int id)
+    private static Any Payload(ProxyResponse reply, int id, bool allowMissingId = false)
     {
         var response = reply.Message.Unpack<NamedCacheResponse>();
-        if (response.Type != ResponseType.Message || response.CacheId != id || response.Message == null)
+        bool matches = response.CacheId == id || (allowMissingId && response.CacheId == 0);
+        if (response.Type != ResponseType.Message || !matches || response.Message == null)
         {
             throw new InvalidDataException("Unexpected query response type or cache ID.");
         }
