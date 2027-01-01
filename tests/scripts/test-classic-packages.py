@@ -7,18 +7,18 @@ Run after a Release build in a checkout with the baseline commit available.
 The consumer is deliberately outside the solution and uses only NuGet packages.
 """
 
-import json
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 from zipfile import ZipFile
 
+from nuget_feed import FRAMEWORKS, check_restore, package, stage_dependencies
+
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "4fc55aab3a87d8834cd73310e4d26e258a1ded8e"
 PACKAGES = ("Coherence", "Coherence.SessionStore")
-FRAMEWORKS = ("net10.0", "net11.0")
 
 
 def run(*command, cwd=ROOT):
@@ -39,12 +39,6 @@ def pack_baseline(work):
             f"-p:PackageOutputPath={work / 'feed'}", "-v:minimal")
 
 
-def package(feed, name):
-    # Match the exact package ID, including when one ID prefixes another.
-    path, = feed.glob(f"{name}.[0-9]*.nupkg")
-    return path
-
-
 def validate_candidate(baseline, candidate):
     for name in PACKAGES:
         previous = package(baseline / "feed", name)
@@ -55,35 +49,28 @@ def validate_candidate(baseline, candidate):
             "-p:ApiCompatEnableRuleCannotChangeParameterName=true")
 
 
-def build_consumer(work, source):
+def build_consumer(work, source, profile, packages):
     # Only allow the freshly packed products and their restored dependencies.
     # Baseline and candidate often have identical versions, so isolate caches too.
     feed = work / "feed"
     versions = {}
-    for name in PACKAGES:
+    for name in packages:
         versions[name] = package(feed, name).stem[len(name) + 1:]
-        assets = project(source, name).parent / "obj/project.assets.json"
-        restore = json.loads(assets.read_text(encoding="utf-8-sig"))
-        for lib in restore["libraries"].values():
-            if lib["type"] == "package":
-                path = Path(lib["path"])
-                file = f"{path.parent.name}.{path.name}.nupkg"
-                if not (feed / file).exists():
-                    archive = next(Path(folder) / path / file for folder in restore["packageFolders"]
-                                   if (Path(folder) / path / file).is_file())
-                    shutil.copyfile(archive, feed / file)
+        stage_dependencies(feed, project(source, name).parent)
 
-    app = work / "consumer"
+    app = work / profile
     shutil.copytree(ROOT / "tests/ClassicConsumer", app, ignore=shutil.ignore_patterns("bin", "obj"))
     run("dotnet", "build", app, "-c", "Release", "--source", feed, "-m:1",
-        f"-p:RestorePackagesPath={work / 'cache'}",
+        f"-p:RestorePackagesPath={work / 'cache' / profile}",
+        f"-p:ClassicOnly={profile == 'Classic'}",
         f"-p:CoherenceVersion={versions['Coherence']}",
-        f"-p:SessionStoreVersion={versions['Coherence.SessionStore']}")
+        f"-p:SessionStoreVersion={versions.get('Coherence.SessionStore', '')}")
+    check_restore(app, profile, set(packages))
     return app / "bin/Release"
 
 
-def test(app):
-    run("dotnet", "ClassicConsumer.dll", cwd=app)
+def test(app, *args):
+    run("dotnet", "ClassicConsumer.dll", *args, cwd=app)
     return (app / "identities.txt").read_text()
 
 
@@ -96,25 +83,33 @@ def main():
         baseline.mkdir()
         pack_baseline(baseline)
         validate_candidate(baseline, candidate)
-        old = build_consumer(baseline, baseline)
-        new = build_consumer(candidate, ROOT)
-        for tfm in FRAMEWORKS:
-            expected = test(old / tfm)
-            current = test(new / tfm)
-            # Leave the old executable, deps file and configuration untouched.
-            backup = root / "rollback" / tfm
-            backup.mkdir(parents=True)
-            for name in PACKAGES:
-                library = old / tfm / f"{name}.dll"
-                shutil.copyfile(library, backup / library.name)
-                shutil.copyfile(new / tfm / library.name, library)
-            upgraded = test(old / tfm)
-            for library in backup.glob("*.dll"):
-                shutil.copyfile(library, old / tfm / library.name)
-            rolled_back = test(old / tfm)
-            if not expected == current == upgraded == rolled_back:
-                raise RuntimeError(f"{tfm} identity mismatch\n{expected}\n{current}\n{upgraded}\n{rolled_back}")
-            print(f"{tfm} fresh install, binary upgrade and rollback passed\n{expected}", flush=True)
+        verify_consumer(root, baseline, candidate, "Classic", ("Coherence",))
+        verify_consumer(root, baseline, candidate, "AspNet", PACKAGES)
+
+
+def verify_consumer(root, baseline, candidate, profile, packages):
+    old = build_consumer(baseline, baseline, profile, packages)
+    new = build_consumer(candidate, ROOT, profile, packages)
+    # The pinned session store cannot reload a local generic dictionary. Verify
+    # this fix with both freshly compiled and pre-upgrade application binaries.
+    candidate_args = ["--resume"] if profile == "AspNet" else []
+    for tfm in FRAMEWORKS:
+        expected = test(old / tfm)
+        current = test(new / tfm, *candidate_args)
+        # Leave the old executable, deps file and configuration untouched.
+        backup = root / "rollback" / profile / tfm
+        backup.mkdir(parents=True)
+        for name in packages:
+            library = old / tfm / f"{name}.dll"
+            shutil.copyfile(library, backup / library.name)
+            shutil.copyfile(new / tfm / library.name, library)
+        upgraded = test(old / tfm, *candidate_args)
+        for library in backup.glob("*.dll"):
+            shutil.copyfile(library, old / tfm / library.name)
+        rolled_back = test(old / tfm)
+        if not expected == current == upgraded == rolled_back:
+            raise RuntimeError(f"{profile} {tfm} identity mismatch\n{expected}\n{current}\n{upgraded}\n{rolled_back}")
+        print(f"{profile} {tfm} fresh install, binary upgrade and rollback passed\n{expected}", flush=True)
 
 
 if __name__ == "__main__":
