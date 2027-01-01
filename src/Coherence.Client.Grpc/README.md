@@ -72,6 +72,7 @@ Specifying TLS options with an HTTP address fails before connecting.
 | Unfiltered scans | NamedCache query with a partition cookie | PageOfEntries with a partition cookie |
 | Add and remove indexes | NamedCache IndexRequest | CacheService Index |
 | One-shot count and long sum | AggregateFilterRequest | CacheService Aggregate |
+| Full entry subscriptions | NamedCache filter listener | CacheService v1 MapListener |
 | Continuous count and long sum | NamedCache v13 | CacheService v2 |
 | Tracing | Negotiated in Phase 2A | Outside this proof |
 | Endpoint selection | Cache XML and discovery | Direct HTTP/2 address |
@@ -79,6 +80,8 @@ Specifying TLS options with an HTTP address fails before connecting.
 Use `RegisterContinuousAggregationAsync` with `ContinuousAggregations.Count()` or `ContinuousAggregations.LongSum()` from `Oracle.Coherence.Client.Processing`. A v1 connection rejects these calls locally. Storage members also need to support the definition. Equal definitions on the same cache share one registration across providers. Dispose a handle to stop using it locally. Only the owner should call `RemoveAsync` to remove it for everyone.
 
 Use the shared `Oracle.Coherence.Client.Query` extensions for bounded queries, scans and indexes. `QueryOrderedAsync` sorts the complete bounded result in .NET. `ScanPagesAsync` uses one cache ID on one stream and checks the row limit before exposing each transfer. A disconnect stops the enumeration. Import `Oracle.Coherence.Client.Processing` to call `AggregateAsync(Aggregations.Count(), filter)` or `AggregateAsync(Aggregations.LongSum(), filter)` without a maintained registration.
+
+Import `Oracle.Coherence.Client.Events` and use `await using var changes = await cache.SubscribeAsync()` followed by `await foreach (var change in changes.ReadAllAsync(token))`. The active handle shares one remote all-entry listener. Each reader has its own bounded queue. The last disposal waits for the server's removal acknowledgement. After overflow, disconnect, truncate or destroy, the reader fails with `IOException`. Rebuild any dependent state and subscribe again explicitly. Priming, replay and key or filter selection remain outside this preview.
 
 ## Scope of the proof
 
