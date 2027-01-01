@@ -183,6 +183,30 @@ public class CacheQueryTests
     }
 
     [Test]
+    public async Task StoredNullIsNeverCoercedToTheDefaultOfANonNullableValueType()
+    {
+        await using var session = await Coherence.CreateBuilder().UseExtend(Config).ConnectAsync();
+        string name = CacheName;
+        var strings = await session.GetCacheAsync<int, string>(name);
+        await strings.PutAsync(1, null);
+        Assert.IsNull((await strings.QueryAsync(Filters.Always<string>(), 1)).Single().Value);
+        await strings.ReleaseAsync();
+
+        var numbers = await session.GetCacheAsync<int, long>(name);
+        try
+        {
+            await Check.ThatAsync(() => numbers.QueryAsync(Filters.Always<long>(), 1),
+                Throws.TypeOf<InvalidCastException>());
+            await numbers.PutAsync(1, 0L);
+            Assert.AreEqual(0L, (await numbers.QueryAsync(Filters.Always<long>(), 1)).Single().Value);
+        }
+        finally
+        {
+            await numbers.ClearAsync();
+        }
+    }
+
+    [Test]
     public async Task IncompatibleKeysAndValuesFailTheWholeQuery()
     {
         string name = CacheName;
