@@ -37,6 +37,19 @@ var serverKeys = cache.GetKeys(cities);
 
 The pattern must match the entire extracted text, so this example excludes “East Boston”. Both engines convert a null value to the text `null`. Local evaluation uses the .NET regular expression engine with invariant culture and a one-second timeout per value. Java receives the original pattern. For consistent results, use string properties and syntax supported by both engines. Character classes, case folding, line breaks and the string representation of other types can differ.
 
+### Restricting a query to particular partitions
+
+Use the target service’s configured partition count to construct a `Tangosol.Net.Partition.PartitionSet`. Mark the zero-based partition IDs to query. Wrap the predicate in a `PartitionedFilter` as the outermost filter.
+
+```csharp
+var partitions = new PartitionSet(partitionCount);
+partitions.Add(0);
+partitions.Add(1);
+var keys = cache.GetKeys(new PartitionedFilter(cities, partitions));
+```
+
+Partition selection requires a remote partitioned cache. Local evaluation throws `NotSupportedException` because a value alone cannot determine its partition. These filters are available on classic Extend. The typed client and gRPC adapter do not yet expose them.
+
 ### Additional Information
 
 * [Oracle Coherence CE Web Site](https://coherence.community/)
