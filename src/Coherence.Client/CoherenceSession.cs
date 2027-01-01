@@ -26,7 +26,11 @@ internal interface ICacheTransport : IAsyncDisposable
         Task.FromException<object?>(new NotSupportedException("This provider does not support continuous aggregation."));
 
     Task<CacheValue<object?>> GetAsync(object key, CancellationToken token);
-    Task PutAsync(object key, object? value, CancellationToken token);
+    Task<IReadOnlyDictionary<TKey, object?>> GetAllAsync<TKey>(IReadOnlyCollection<TKey> keys, CancellationToken token)
+        where TKey : notnull;
+    Task PutAsync(object key, object? value, long expiryMillis, CancellationToken token);
+    Task PutAllAsync<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken token)
+        where TKey : notnull;
     Task RemoveAsync(object key, CancellationToken token);
 }
 
@@ -174,26 +178,69 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
         {
             ArgumentNullException.ThrowIfNull(key);
             var entry = await ActiveCache.GetAsync(key, cancellationToken).ConfigureAwait(false);
-            if (!entry.Found)
-            {
-                return default;
-            }
-            if (entry.Value is TValue value)
-            {
-                return new(true, value);
-            }
-            if (entry.Value is null && default(TValue) is null)
-            {
-                return new(true, default);
-            }
-            throw new InvalidCastException(
-                $"Cache '{Name}' returned {entry.Value?.GetType().FullName ?? "null"} for {typeof(TValue).FullName}.");
+            return entry.Found ? new(true, ReadValue(entry.Value)) : default;
         }
 
-        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyDictionary<TKey, TValue>> GetAllAsync(
+            IReadOnlyCollection<TKey> keys, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(keys);
+            var cache = ActiveCache;
+            cancellationToken.ThrowIfCancellationRequested();
+            var distinct = new HashSet<TKey>();
+            foreach (var key in keys)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ArgumentNullException.ThrowIfNull(key);
+                distinct.Add(key);
+            }
+            if (distinct.Count == 0)
+            {
+                return new Dictionary<TKey, TValue>();
+            }
+            var entries = await cache.GetAllAsync(distinct, cancellationToken).ConfigureAwait(false);
+            var result = new Dictionary<TKey, TValue>(entries.Count);
+            foreach (var (key, value) in entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                result.Add(key, ReadValue(value));
+            }
+            return result;
+        }
+
+        private TValue ReadValue(object? raw)
+        {
+            if (raw is TValue value)
+            {
+                return value;
+            }
+            if (raw is null && default(TValue) is null)
+            {
+                return default!;
+            }
+            throw new InvalidCastException(
+                $"Cache '{Name}' returned {raw?.GetType().FullName ?? "null"} for {typeof(TValue).FullName}.");
+        }
+
+        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default) =>
+            PutWithExpiryAsync(key, value, TimeSpan.Zero, cancellationToken);
+
+        public Task PutWithExpiryAsync(TKey key, TValue value, TimeSpan expiry, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);
-            return ActiveCache.PutAsync(key, value, cancellationToken);
+            // Never round a positive lifetime down to the server's default (zero).
+            long millis = expiry == Timeout.InfiniteTimeSpan ? -1
+                : expiry < TimeSpan.Zero ? throw new ArgumentOutOfRangeException(nameof(expiry))
+                : expiry == TimeSpan.Zero ? 0 : 1 + (expiry.Ticks - 1) / TimeSpan.TicksPerMillisecond;
+            return ActiveCache.PutAsync(key, value, millis, cancellationToken);
+        }
+
+        public Task PutAllAsync(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+            var cache = ActiveCache;
+            cancellationToken.ThrowIfCancellationRequested();
+            return entries.Count == 0 ? Task.CompletedTask : cache.PutAllAsync(entries, cancellationToken);
         }
 
         public Task RemoveAsync(TKey key, CancellationToken cancellationToken = default)

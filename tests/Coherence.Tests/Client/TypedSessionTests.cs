@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -165,6 +166,72 @@ public class TypedSessionTests
     }
 
     [Test]
+    public async Task BulkOperationsPreservePresenceAndValidateTypes()
+    {
+        string name = "dist-typed-bulk-" + Guid.NewGuid().ToString("N");
+        await using var session = await Coherence.CreateBuilder().UseExtend(Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<int, string>(name);
+        using var classic = Legacy.CacheFactory.GetCache(name);
+        try
+        {
+            var input = new Dictionary<int, string> { [1] = "one", [2] = null };
+            var cancelled = new CancellationToken(true);
+            await Check.ThatAsync(() => cache.PutAllAsync(input, cancelled),
+                Throws.InstanceOf<OperationCanceledException>());
+            Assert.IsFalse(classic.Contains(1));
+            await cache.PutAllAsync(input);
+            Assert.AreEqual("one", classic[1]);
+            Assert.IsTrue(classic.Contains(2));
+            var result = await cache.GetAllAsync(new[] { 2, 3, 1, 2 });
+            Assert.AreEqual(2, result.Count);
+            Assert.AreEqual("one", result[1]);
+            Assert.IsNull(result[2]);
+            Assert.IsFalse(result.ContainsKey(3));
+            Assert.AreEqual(0, (await cache.GetAllAsync(new[] { 3 })).Count);
+            classic[1] = 17;
+            await Check.ThatAsync(() => cache.GetAllAsync(new[] { 1, 2 }), Throws.TypeOf<InvalidCastException>());
+            await Check.ThatAsync(() => cache.GetAllAsync(Array.Empty<int>(), cancelled),
+                Throws.InstanceOf<OperationCanceledException>());
+            await cache.PutAllAsync(new Dictionary<int, string>());
+            Assert.IsEmpty(await cache.GetAllAsync(Array.Empty<int>()));
+            await cache.ReleaseAsync();
+            await Check.ThatAsync(() => cache.GetAllAsync(Array.Empty<int>()), Throws.TypeOf<ObjectDisposedException>());
+            await Check.ThatAsync(() => cache.PutAllAsync(input), Throws.TypeOf<ObjectDisposedException>());
+        }
+        finally
+        {
+            classic.Clear();
+        }
+    }
+
+    [Test]
+    public async Task ExpiryIsAppliedByTheServer()
+    {
+        const string name = "dist-typed-expiry";
+        using var classic = Legacy.CacheFactory.GetCache(name);
+        await using var session = await Coherence.CreateBuilder().UseExtend(Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<string, string>(name);
+        string key = Guid.NewGuid().ToString();
+        try
+        {
+            await Check.ThatAsync(() => cache.PutWithExpiryAsync(key, "invalid", TimeSpan.FromTicks(-1)),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.IsFalse(classic.Contains(key));
+            await cache.PutWithExpiryAsync(key, "short", TimeSpan.FromMilliseconds(500));
+            Assert.AreEqual("short", classic[key]);
+            Check.That(() => classic.Contains(key), Is.False.After(10000, 50));
+            await cache.PutWithExpiryAsync(key, "shorter", TimeSpan.FromTicks(1));
+            Check.That(() => classic.Contains(key), Is.False.After(10000, 50));
+            await cache.PutWithExpiryAsync(key, "permanent", Timeout.InfiniteTimeSpan);
+            Assert.AreEqual("permanent", classic[key]);
+        }
+        finally
+        {
+            classic.Remove(key);
+        }
+    }
+
+    [Test]
     public async Task UsesClassicKeyAssociationAndSupportsMultipleCacheTypes()
     {
         const string name = "dist-typed-keys";
@@ -175,6 +242,10 @@ public class TypedSessionTests
         var key = new OrderKey(54321);
         try
         {
+            await orders.PutAllAsync(new Dictionary<OrderKey, string> { [key] = "bulk" });
+            var fetched = await orders.GetAllAsync(new[] { key, new OrderKey(54322) });
+            Assert.AreSame(key, fetched.Keys.Single());
+            Assert.AreEqual("bulk", fetched[key]);
             await orders.PutAsync(key, "placed");
             Assert.AreEqual("placed", classic[new OrderKey(54321)]);
             classic[key] = "paid";

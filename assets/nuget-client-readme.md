@@ -22,6 +22,20 @@ await orders.RemoveAsync(42L);
 
 Use an Extend XML configuration mapping the cache to a `remote-cache-scheme`. A file path or an assembly resource URI is accepted. The session loads its own cache factory and connects to the proxy on first acquisition. Set finite connection and request timeouts in the XML. When using a scope, configure NameService discovery and an unqualified proxy name. The client prefixes the proxy name once.
 
+## Bulk operations and expiry
+
+```csharp
+await orders.PutAllAsync(new Dictionary<long, string> { [1] = "paid", [2] = "placed" });
+var found = await orders.GetAllAsync(new long[] { 1, 2, 3 });
+await orders.PutWithExpiryAsync(2, "pending", TimeSpan.FromMinutes(15));
+```
+
+Both providers send one request per nonempty batch. `GetAllAsync` returns the original keys for found entries, including mappings to null. Missing keys are omitted. For repeated serialized keys a read returns the first key object. Bulk writes reject duplicate serialized keys before dispatch. Use a stable key type whose equality matches its serialized identity. Choose a bounded batch size because each provider buffers results until completion.
+
+`PutAllAsync` uses the cache default expiry. A bulk write is not transactional. If it loses confirmation, check each mapping before deciding whether to retry. The client never replays a dispatched write automatically.
+
+`PutWithExpiryAsync` sets a server-side lifetime for one entry. Positive times round up to milliseconds. `TimeSpan.Zero` selects the configured default and `Timeout.InfiniteTimeSpan` requests no expiration. Other negative values raise `ArgumentOutOfRangeException`. A cancellation token controls the local wait independently of the entry lifetime.
+
 ## Session POF registrations
 
 Each session builds a private copy of the application's POF configuration at connection time. To replace that configuration, supply a POF XML resource with `UsePof`. Include the Coherence system types in your resource. You can also add individual types to the registry.

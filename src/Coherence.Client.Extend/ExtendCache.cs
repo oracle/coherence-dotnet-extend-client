@@ -168,13 +168,70 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         return new(true, cache.FromBinaryConverter.Convert(value));
     }
 
-    public async Task PutAsync(object key, object? value, CancellationToken token)
+    public async Task<IReadOnlyDictionary<TKey, object?>> GetAllAsync<TKey>(
+        IReadOnlyCollection<TKey> keys, CancellationToken token) where TKey : notnull
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (GetAllRequest)endpoint.Channel.MessageFactory.CreateMessage(GetAllRequest.TYPE_ID);
+        var encoded = new List<Binary>(keys.Count);
+        var requested = new Dictionary<Binary, TKey>(keys.Count);
+        foreach (var key in keys)
+        {
+            token.ThrowIfCancellationRequested();
+            var binary = (Binary)cache.KeyToBinaryConverter.Convert(key);
+            if (requested.TryAdd(Undecorate(binary), key))
+            {
+                encoded.Add(binary);
+            }
+        }
+        request.Keys = encoded;
+        var result = (IDictionary?)await SendAsync(endpoint, request, false, token).ConfigureAwait(false);
+        var entries = new Dictionary<TKey, object?>();
+        if (result != null)
+        {
+            foreach (DictionaryEntry entry in result)
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.Key is not Binary binary || !requested.Remove(Undecorate(binary), out var key))
+                {
+                    throw new InvalidDataException("Unexpected or duplicate key in GetAll response.");
+                }
+                entries.Add(key, cache.FromBinaryConverter.Convert(entry.Value));
+            }
+        }
+        return entries;
+    }
+
+    // Integer decorations route associated keys. The proxy may omit them on return.
+    private static Binary Undecorate(Binary key) => SerializationHelper.IsIntDecorated(key)
+        ? SerializationHelper.RemoveIntDecoration(key) : key;
+
+    public async Task PutAllAsync<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken token)
+        where TKey : notnull
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (PutAllRequest)endpoint.Channel.MessageFactory.CreateMessage(PutAllRequest.TYPE_ID);
+        var map = new Hashtable(entries.Count);
+        foreach (var (key, value) in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(key);
+            map.Add(cache.KeyToBinaryConverter.Convert(key), cache.ValueToBinaryConverter.Convert(value));
+        }
+        request.Map = map;
+        await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+    }
+
+    public async Task PutAsync(object key, object? value, long expiryMillis, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
         var cache = endpoint.Cache;
         var request = (PutRequest)endpoint.Channel.MessageFactory.CreateMessage(PutRequest.TYPE_ID);
         request.Key = cache.KeyToBinaryConverter.Convert(key);
         request.Value = cache.ValueToBinaryConverter.Convert(value);
+        request.ExpiryDelay = expiryMillis;
         request.IsReturnRequired = false;
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }

@@ -37,6 +37,7 @@ public class ConnectionFaultTests
     [TestCase("disconnect")]
     [TestCase("dispose")]
     [TestCase("remove")]
+    [TestCase("batch")]
     public async Task LostWriteConfirmationIsNeverReplayed(string fault)
     {
         await using var link = new TestLink(fault == "timeout" ? "1500ms" : "10s");
@@ -52,8 +53,13 @@ public class ConnectionFaultTests
                 classic[key] = "original";
             }
             var reply = link.HoldReply();
-            Task mutation = fault == "remove" ? cache.RemoveAsync(key, source.Token)
-                : cache.PutAsync(key, "sent", source.Token);
+            Task mutation = fault switch
+            {
+                "remove" => cache.RemoveAsync(key, source.Token),
+                "batch" => cache.PutAllAsync(new System.Collections.Generic.Dictionary<string, string>
+                    { [key] = "sent" }, source.Token),
+                _ => cache.PutAsync(key, "sent", source.Token)
+            };
             await reply.WaitAsync(Limit);
             if (fault == "remove")
             {
@@ -66,6 +72,7 @@ public class ConnectionFaultTests
             classic[key] = "later";
             switch (fault)
             {
+                case "batch":
                 case "cancel":
                     source.Cancel();
                     break;
@@ -79,7 +86,7 @@ public class ConnectionFaultTests
             }
             await Check.ThatAsync(() => mutation.WaitAsync(Limit), Throws.TypeOf<UncertainMutationException>());
             Exception cause = mutation.Exception.InnerException.InnerException;
-            if (fault == "cancel")
+            if (fault is "cancel" or "batch")
             {
                 Assert.IsInstanceOf<OperationCanceledException>(cause);
             }

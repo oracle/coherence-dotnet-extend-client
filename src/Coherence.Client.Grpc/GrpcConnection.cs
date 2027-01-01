@@ -13,7 +13,7 @@ using Oracle.Coherence.Client.Grpc.Protocol;
 
 namespace Oracle.Coherence.Client.Grpc;
 
-/// <summary>One CacheService subchannel. Each operation expects at most one data frame.</summary>
+/// <summary>One CacheService subchannel. Correlate unary and bounded batch responses by request ID.</summary>
 internal sealed class GrpcConnection : IAsyncDisposable
 {
     private readonly GrpcChannel _channel;
@@ -29,11 +29,29 @@ internal sealed class GrpcConnection : IAsyncDisposable
     private Exception? _failure;
     private long _nextId;
 
-    private sealed class Pending(ProxyRequest request, string? mutation, CancellationToken token)
+    // A bulk read can return at most one row per requested key. A bulk write
+    // sends only Complete. Never pass partial results to the caller.
+    private sealed class Batch(int limit)
+    {
+        internal List<ProxyResponse> Rows { get; } = new();
+
+        internal bool TryAdd(ProxyResponse response)
+        {
+            if (Rows.Count >= limit)
+            {
+                return false;
+            }
+            Rows.Add(response);
+            return true;
+        }
+    }
+
+    private sealed class Pending(ProxyRequest request, string? mutation, CancellationToken token, Batch? batch)
     {
         internal readonly TaskCompletionSource<ProxyResponse> Completion =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ProxyRequest Request => request;
+        internal Batch? Responses => batch;
         internal bool Cancelled => token.IsCancellationRequested;
         internal ProxyResponse? Result { get; set; }
         internal bool Dispatched { get; set; }
@@ -183,10 +201,19 @@ internal sealed class GrpcConnection : IAsyncDisposable
         }
     }
 
-    private async Task<ProxyResponse> SendAsync(ProxyRequest request, string? mutation, CancellationToken token)
+    internal async Task<IReadOnlyList<ProxyResponse>> RequestBatchAsync(NamedCacheRequest request,
+        int limit, CancellationToken token, string? mutation = null)
+    {
+        var batch = new Batch(limit);
+        await SendAsync(new ProxyRequest { Message = Any.Pack(request) }, mutation, token, batch).ConfigureAwait(false);
+        return batch.Rows;
+    }
+
+    private async Task<ProxyResponse> SendAsync(ProxyRequest request, string? mutation, CancellationToken token,
+        Batch? batch = null)
     {
         token.ThrowIfCancellationRequested();
-        var pending = new Pending(request, mutation, token);
+        var pending = new Pending(request, mutation, token, batch);
         lock (_gate)
         {
             if (_failure != null)
@@ -288,15 +315,25 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 pending.Completion.TrySetException(new InvalidOperationException(response.Error.Message));
                 return;
             }
-            if (response.Message != null && pending.Request.Message != null && pending.Result == null)
+            if (response.Message != null && pending.Request.Message != null)
             {
-                // Wait for Complete before publishing a cache result.
-                pending.Result = response;
-                return;
+                if (pending.Responses is { } batch)
+                {
+                    if (batch.TryAdd(response))
+                    {
+                        return;
+                    }
+                }
+                else if (pending.Result == null)
+                {
+                    pending.Result = response;
+                    return;
+                }
+                // Extra rows are protocol errors, even before Complete.
             }
             var terminal = response.ResponseCase switch
             {
-                ProxyResponse.ResponseOneofCase.Complete => pending.Result,
+                ProxyResponse.ResponseOneofCase.Complete => pending.Responses == null ? pending.Result : response,
                 ProxyResponse.ResponseOneofCase.Init when pending.Request.Init != null => response,
                 ProxyResponse.ResponseOneofCase.Heartbeat when pending.Request.Heartbeat != null => response,
                 _ => null

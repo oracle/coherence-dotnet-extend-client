@@ -136,6 +136,8 @@ try
             .UseGrpc(endpoint, o => o.PofConfiguration = "tests/GrpcInterop/pof.xml").ConnectAsync())
         {
             await RoundTripParcel(extend, grpc, args[0], args[1]);
+            await CheckBatchAsync(extend, grpc);
+            await CheckBatchAsync(grpc, extend);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
             Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
@@ -179,6 +181,44 @@ try
 finally
 {
     CacheFactory.Shutdown();
+}
+
+static async Task CheckBatchAsync(ICoherenceSession writer, ICoherenceSession reader)
+{
+    string name = "grpc-batch-" + Guid.NewGuid().ToString("N");
+    var source = await writer.GetCacheAsync<int, string?>(name);
+    var peer = await reader.GetCacheAsync<int, string?>(name);
+    using var classic = CacheFactory.GetCache(name);
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    var token = limit.Token;
+    try
+    {
+        var entries = Enumerable.Range(1, 24).ToDictionary(i => i, i => i == 1 ? null : i.ToString());
+        await source.PutAllAsync(entries, token);
+        Check(classic.Contains(1) && classic[1] == null, "The bulk write lost a null");
+        var keys = entries.Keys.Append(1).Append(99).ToArray();
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
+        {
+            var result = await peer.GetAllAsync(keys, token);
+            Check(result.Count == entries.Count && entries.All(e => result[e.Key] == e.Value),
+                "Incomplete or miscorrelated GetAll");
+            Check(!result.ContainsKey(99), "GetAll returned an absent key");
+        }));
+        Check((await peer.GetAllAsync(new[] { 99 }, token)).Count == 0, "Expected no GetAll frames");
+        await source.PutWithExpiryAsync(99, "short", TimeSpan.FromSeconds(1), token);
+        Check((await peer.GetAsync(99, token)).Value == "short", "Missing expiring entry");
+        while ((await peer.GetAsync(99, token)).Found)
+        {
+            await Task.Delay(50, token);
+        }
+        await source.PutWithExpiryAsync(99, "keep", Timeout.InfiniteTimeSpan, token);
+        Check((await peer.GetAsync(99, token)).Value == "keep", "Missing non-expiring entry");
+        Console.WriteLine("Verified cross-provider bulk presence, concurrent reads and server expiry.");
+    }
+    finally
+    {
+        classic.Clear();
+    }
 }
 
 static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, TimeSpan timeout)
@@ -236,6 +276,25 @@ static async Task RoundTripParcel(ICoherenceSession extend, ICoherenceSession gr
         await first.PutAsync(key, item);
         var changed = (await second.GetAsync(key)).Value ?? throw new InvalidDataException("Missing Extend parcel");
         Check(changed.Name == "updated", "Lost the base update");
+        var sameKey = new Model.Asset { Name = key.Name, Number = key.Number };
+        foreach (var cache in new[] { first, second })
+        {
+            var batch = await cache.GetAllAsync(new[] { key, sameKey });
+            Check(ReferenceEquals(key, batch.Keys.Single()) && batch[key].Name == "updated",
+                "Lost the original composite key or portable value");
+            try
+            {
+                await cache.PutAllAsync(new Dictionary<Model.Asset, Model.Parcel>
+                {
+                    [key] = changed, [sameKey] = changed
+                });
+                throw new InvalidDataException("A bulk write accepted duplicate serialized keys.");
+            }
+            catch (ArgumentException)
+            {
+                // Two CLR references can identify a single Java mapping.
+            }
+        }
         changed.Weight = 29;
         await second.PutAsync(key, changed);
         var result = classic[key] as Model.Parcel ?? throw new InvalidDataException("Missing gRPC parcel");

@@ -57,6 +57,8 @@ Specifying TLS options with an HTTP address fails before connecting.
 | Operation | Typed Extend | Typed gRPC |
 | --- | --- | --- |
 | Ensure, get, put, remove, release, reacquire | Remote cache scheme | CacheService v1 |
+| Bulk reads and writes | GetAll and PutAll | Bounded GetAll replies and PutAll completion |
+| Per-entry expiry | Put expiry delay | Put TTL in milliseconds |
 | Presence, stored nulls and evolvable POF | Supported | Supported |
 | Recovery after a broken connection | Next call | Next call |
 | Dispatched write without a reply | Uncertain outcome | Uncertain outcome |
