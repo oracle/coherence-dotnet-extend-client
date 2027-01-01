@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -1357,6 +1357,16 @@ namespace Tangosol.Net.Impl
             message.Run();
         }
 
+        // Only private typed-provider channels install an observer. Preserve
+        // the classic listener registry and event dispatch on all other caches.
+        internal volatile IEventObserver EventObserver;
+
+        internal interface IEventObserver
+        {
+            void OnEvent(CacheEvent entry);
+            void OnClosed();
+        }
+
         /// <summary>
         /// Notify this IReceiver that the <b>IChannel</b> it was associated with has
         /// been closed.
@@ -1367,6 +1377,7 @@ namespace Tangosol.Net.Impl
         /// <since>12.2.1.2.0</since>
         public virtual void OnChannelClosed(IChannel channel)
         {
+            EventObserver?.OnClosed();
             Listeners listeners = DeactivationListeners;
             if (!listeners.IsEmpty)
             {

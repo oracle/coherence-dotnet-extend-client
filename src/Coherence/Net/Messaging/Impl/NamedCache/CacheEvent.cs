@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -346,6 +346,15 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
 
             RemoteNamedCache cache = (RemoteNamedCache) channel.Receiver;
             Debug.Assert(cache != null);
+
+            if (cache.EventObserver is { } observer)
+            {
+                observer.OnEvent(this);
+                if (!IsTruncate)
+                {
+                    return;
+                }
+            }
 
             if (IsTruncate)
             {
