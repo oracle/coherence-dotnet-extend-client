@@ -58,6 +58,7 @@ For more details on how to obtain and use Coherence, please see the Coherence CE
 ## Getting Started
 
 For the async-first development preview, see [Typed Coherence sessions](assets/nuget-client-readme.md).
+To use instrumented Java `@PortableType` classes, see [Generating compatible C# models](tools/portable-type/README.md).
 In a source checkout, reference [Coherence.Client.Extend](src/Coherence.Client.Extend/Coherence.Client.Extend.csproj) to try the new API alongside the classic client. The [implementation plan](.github/plans/dotnet-client-modernization.md) describes the remaining phases.
 
 Coherence for .NET allows .NET applications to access Coherence clustered services, including data, data events, and data processing from outside the Coherence cluster. Typical uses of Coherence for .NET include desktop and web applications that require access to Coherence caches.

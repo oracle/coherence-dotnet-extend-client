@@ -136,6 +136,10 @@ jobs:
           python3 tests/scripts/start-coherence-fixture.py
         }
 
+    - name: Round-trip instrumented Java portable types through both .NET runtimes
+      if: runner.os == 'Linux' && matrix.release.version == '27.01-SNAPSHOT'
+      run: bash tests/scripts/test-portable-types.sh
+
     # Both test assemblies share the same two proxies. Keep other clients off
     # the cluster while the POF load-balancer test measures connection routing.
     - name: Run .NET 10 tests
