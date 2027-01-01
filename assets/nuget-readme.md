@@ -12,6 +12,19 @@ An `INamedCache` instance is retrieved via the `CacheFactory.GetCache()` API cal
 
 For more information, see [Oracle Coherence Client for .NET Documentation](https://docs.oracle.com/en/middleware/fusion-middleware/coherence/14.1.2/net-reference)
 
+### Using the same extractor locally and on a server
+
+A `Tangosol.Util.Extractor.UniversalExtractor` can read a CLR object directly or filter a `ContinuousQueryCache` that stores values locally. For example, if the CLR class exposes a public `City` property and its Java counterpart exposes `getCity()`, both can use the same filter.
+
+```csharp
+var city = new UniversalExtractor("city");
+var inBoston = new EqualsFilter(city, "Boston");
+var localKeys = view.GetKeys(inBoston);
+var serverKeys = cache.GetKeys(inBoston);
+```
+
+Local extraction checks public instance properties, fields and accessors. It accepts JavaBean names such as `getCity()` and falls back to the canonical key on an `IDictionary`. Null targets and missing dictionary keys return null. Missing or ambiguous CLR members raise `ArgumentException`. For a parameterized method use the `()` suffix, for example `new UniversalExtractor("substring()", new object[] { 1 })`. The extractor sends the original spelling and arguments to Java. Choose a member with compatible behavior on both models.
+
 ### Additional Information
 
 * [Oracle Coherence CE Web Site](https://coherence.community/)
