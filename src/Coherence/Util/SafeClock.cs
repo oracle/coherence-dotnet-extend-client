@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
  */
-﻿using System;
+using System;
+using System.Threading;
 
 namespace Tangosol.Util
 {
@@ -77,26 +78,23 @@ namespace Tangosol.Util
             // or time jumped back within the expected jitter just return the
             // last time and avoid synchronization; keep short to encourage
             // compiler optimizations
-            long lDelta = ldtUnsafe - m_ldtLastUnsafe;
+            long lDelta = ldtUnsafe - Volatile.Read(ref m_ldtLastUnsafe);
 
             return lDelta == 0 || (lDelta < 0 && lDelta >= -m_lJitter)
-                    ? m_ldtLastSafe // common case during heavy load
+                    ? Volatile.Read(ref m_ldtLastSafe) // common case during heavy load
                     : UpdateSafeTimeMillis(ldtUnsafe);
         }
 
         /// <summary>
         /// Returns the last "safe" time as computed by a previous call to the
         /// GetSafeTimeMillis method.
-        /// Note: Since the underlying field is non-volatile, the returned
-        /// value is only guaranteed to be no less than the last value returned
-        /// by GetSafeTimeMillis() call on the same thread.
         /// </summary>
         /// <returns>
         /// The last "safe" time in milliseconds.
         /// </returns>
         public long GetLastSafeTimeMillis()
         {
-            return m_ldtLastSafe;
+            return Volatile.Read(ref m_ldtLastSafe);
         }
 
         #endregion
@@ -163,9 +161,12 @@ namespace Tangosol.Util
                     return ldtLastSafe;
                 }
 
-                // except in the case of jitter we update our clocks
-                m_ldtLastUnsafe = ldtUnsafe;
-                return m_ldtLastSafe = ldtNewSafe;
+                // A reader that observes this input can skip the lock. Publish
+                // its corrected time first so that reader cannot get the old
+                // result for the new input, even on a weakly ordered CPU.
+                Volatile.Write(ref m_ldtLastSafe, ldtNewSafe);
+                Volatile.Write(ref m_ldtLastUnsafe, ldtUnsafe);
+                return ldtNewSafe;
             }
         }
 
@@ -205,4 +206,3 @@ namespace Tangosol.Util
         #endregion
     }
 }
-
