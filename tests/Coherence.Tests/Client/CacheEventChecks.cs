@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Events;
+using Oracle.Coherence.Client.Views;
 
 namespace ClientChecks;
 
@@ -87,6 +88,50 @@ internal static class CacheEventChecks
         await replacement.ReleaseAsync(token);
         await peer.ReleaseAsync(token);
         Console.WriteLine("Verified typed entry events, expiry, overflow, release, truncate and destroy.");
+        await VerifyNearCacheAsync(observer, writer, token);
+    }
+
+    private static async Task VerifyNearCacheAsync(ICoherenceSession observer, ICoherenceSession writer,
+        CancellationToken token)
+    {
+        string name = $"dist-near-{Guid.NewGuid():N}";
+        await using var cache = await observer.GetCacheAsync<string, string?>(name, token);
+        await using var peer = await writer.GetCacheAsync<string, string?>(name, token);
+        await using var near = await cache.OpenNearCacheAsync(2, cancellationToken: token);
+        const string key = "entry";
+        async Task ExpectAsync(CacheValue<string?> expected)
+        {
+            while (await near.GetAsync(key, token) != expected)
+            {
+                await Task.Delay(10, token);
+            }
+        }
+
+        await ExpectAsync(default);
+        await peer.PutAsync(key, null, token);
+        await ExpectAsync(new(true, null));
+        await peer.PutAsync(key, "value", token);
+        await ExpectAsync(new(true, "value"));
+        await peer.RemoveAsync(key, token);
+        await ExpectAsync(default);
+        await peer.PutWithExpiryAsync(key, "brief", TimeSpan.FromSeconds(1), token);
+        await ExpectAsync(new(true, "brief"));
+        while ((await peer.GetAsync(key, token)).Found)
+        {
+            await Task.Delay(50, token);
+        }
+        await ExpectAsync(default);
+        await peer.PutAsync(key, "before truncate", token);
+        await ExpectAsync(new(true, "before truncate"));
+        await peer.TruncateAsync(token);
+        await ExpectGapAsync(near.Completion, "truncated", token);
+        await ExpectGapAsync(near.GetAsync(key, token), null, token);
+        await using var fresh = await cache.OpenNearCacheAsync(2, cancellationToken: token);
+        if ((await fresh.GetAsync(key, token)).Found)
+        {
+            throw new InvalidDataException("A reopened near cache reused data from before truncation.");
+        }
+        Console.WriteLine("Verified near cache invalidation, null, expiry and recovery after truncate.");
     }
 
     private static async Task ExpectGapAsync(Task operation, string? message, CancellationToken token)
