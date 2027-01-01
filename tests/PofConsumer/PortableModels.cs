@@ -6,6 +6,8 @@
  */
 using Oracle.Coherence.Pof;
 
+namespace Oracle.Coherence.Tests.PofConsumer;
+
 internal static class PortableModels
 {
     // The two models intentionally use separate registries. The parcel contains an
@@ -19,7 +21,8 @@ internal static class PortableModels
         var entry = Read<Entry>(flat, original[0]);
         var parcel = Read<Parcel>(nested, original[1]);
         if (entry.Revision != 0 || entry.Label != "original" || entry.Amount != 12L
-            || entry.Grade != '\uffff' || !float.IsNaN(entry.Quantity) || entry.Rate != -0.25 || entry.Mask != 255
+            || entry.Grade != '\uffff' || !float.IsNaN(entry.Quantity) || entry.Mask != 255
+            || BitConverter.DoubleToInt64Bits(entry.Rate) != BitConverter.DoubleToInt64Bits(-0.25)
             || entry.Evolution.GetDataVersion(7100) != 4 || parcel.Name != "original" || parcel.Weight != 12
             || parcel.Evolution.GetDataVersion(7101) != 3 || parcel.Evolution.GetDataVersion(7102) != 4
             || parcel.Evolution.GetDataVersion(7103) != 5)

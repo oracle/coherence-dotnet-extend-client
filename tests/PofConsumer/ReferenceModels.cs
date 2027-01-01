@@ -6,6 +6,8 @@
  */
 using Oracle.Coherence.Pof;
 
+namespace Oracle.Coherence.Tests.PofConsumer;
+
 internal static class ReferenceModels
 {
     internal static void Edit(string input, string output)
@@ -25,26 +27,38 @@ internal static class ReferenceModels
         using var edited = File.CreateText(output);
         for (int i = 0; i < source.Length; i++)
         {
-            bool cyclic = i == 1;
             var bytes = PofBinary.Unwrap(Convert.FromHexString(source[i]), out _);
-            var graph = context.Deserialize<Graph>(bytes)!;
-            if (graph.First?.Label != "same" || graph.Distinct == null || !graph.First.Equals(graph.Distinct)
-                || ReferenceEquals(graph.First, graph.Distinct) || !ReferenceEquals(graph.First, graph.Alias)
-                || !ReferenceEquals(graph.First, graph.Distinct.Next)
-                || !ReferenceEquals(graph.First.Next, cyclic ? graph.First : null)
-                || !ReferenceEquals(graph.First.Parent, cyclic ? graph : null)
-                || !ReferenceEquals(graph.Distinct.Parent, cyclic ? graph : null))
-            {
-                throw new InvalidDataException("Java object identity was not preserved.");
-            }
+            var graph = context.Deserialize<Graph>(bytes) ?? throw new InvalidDataException("Missing graph.");
+            var alias = ValidateIdentity(graph, cyclic: i == 1);
             if (!bytes.SequenceEqual(context.Serialize(graph)))
             {
                 throw new InvalidDataException("Re-encoded graph differs from Java's reference bytes.");
             }
 
-            graph.Alias!.Label = "edited";
+            alias.Label = "edited";
             edited.WriteLine(Convert.ToHexString(PofBinary.Wrap(context.Serialize(graph))));
         }
+    }
+
+    private static Node ValidateIdentity(Graph graph, bool cyclic)
+    {
+        var first = graph.First;
+        var alias = graph.Alias;
+        var distinct = graph.Distinct;
+        if (first?.Label != "same" || distinct == null || !first.Equals(distinct)
+            || ReferenceEquals(first, distinct) || alias == null || !ReferenceEquals(first, alias)
+            || !ReferenceEquals(first, distinct.Next))
+        {
+            throw new InvalidDataException("Java object identity was not preserved.");
+        }
+        var expectedParent = cyclic ? graph : null;
+        var expectedNext = cyclic ? first : null;
+        if (!ReferenceEquals(first.Next, expectedNext) || !ReferenceEquals(first.Parent, expectedParent)
+            || !ReferenceEquals(distinct.Parent, expectedParent))
+        {
+            throw new InvalidDataException("Incorrect Java parent or cycle.");
+        }
+        return alias;
     }
 
     private sealed class Graph : IPortableObject

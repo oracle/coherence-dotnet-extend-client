@@ -13,6 +13,21 @@ internal sealed class WriteGraph(int limit)
 {
     private readonly Dictionary<IPortableObject, int> _models = new(ReferenceEqualityComparer.Instance);
 
+    private HashSet<object>? _activeSequences;
+
+    // Java gives identities to user types, never to these containers. Their elements
+    // still share the surrounding graph, including references to enclosing models.
+    internal void BeginSequence(object sequence)
+    {
+        _activeSequences ??= new(ReferenceEqualityComparer.Instance);
+        if (!_activeSequences.Add(sequence))
+        {
+            throw new NotSupportedException("POF object arrays and collections cannot refer to themselves.");
+        }
+    }
+
+    internal void EndSequence(object sequence) => _activeSequences?.Remove(sequence);
+
     // A failed child may have allocated IDs whose definitions were never written.
     // Never return such a graph, even if a model catches a child writer exception.
     internal bool Failed { get; set; }
@@ -64,8 +79,25 @@ internal sealed class WriteGraph(int limit)
 /// </remarks>
 internal sealed class ReferenceCursor(int count, int limit)
 {
+    // A root array or collection has no mode marker. Its first user type determines
+    // the mode. Never mix unmarked user types and numbered definitions in one graph.
+    internal bool IsByValue { get; private set; }
+
+    internal void ReadUnmarkedModel()
+    {
+        if (count != 0)
+        {
+            throw new InvalidDataException("An unmarked user type cannot occur inside a POF reference graph.");
+        }
+        IsByValue = true;
+    }
+
     internal void ReadDefinition(ref ReadOnlySpan<byte> input)
     {
+        if (IsByValue)
+        {
+            throw new InvalidDataException("A reference definition cannot occur inside a by-value graph.");
+        }
         int id = PackedInteger.Read<int>(ref input);
         if (count >= limit)
         {

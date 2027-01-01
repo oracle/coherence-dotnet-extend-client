@@ -83,25 +83,36 @@ internal sealed class PropertyWriter(PofContext context, PofProperties propertie
 
     private void WriteFloatingPoint(int index, object value, double number)
     {
-        if (Begin(index))
+        if (!Begin(index))
         {
-            if (number == 0)
+            WriteValue(index, value);
+            return;
+        }
+        if (!double.IsFinite(number))
+        {
+            WriteCompact(index, SpecialFloatTag(number));
+            return;
+        }
+        if (number is >= -1 and <= 22 && double.IsInteger(number))
+        {
+            // Sparse POF omits both positive and negative zero.
+            int compact = (int)number;
+            if (compact != 0)
             {
-                return;
+                WriteCompact(index, PofTags.TinyZero - compact);
             }
-            if (number is >= -1 and <= 22 && double.IsInteger(number))
-            {
-                WriteCompact(index, PofTags.TinyZero - (int)number);
-                return;
-            }
-            if (!double.IsFinite(number))
-            {
-                WriteCompact(index, double.IsNaN(number) ? PofTags.NaN
-                    : number < 0 ? PofTags.NegativeInfinity : PofTags.PositiveInfinity);
-                return;
-            }
+            return;
         }
         WriteValue(index, value);
+    }
+
+    private static int SpecialFloatTag(double number)
+    {
+        if (double.IsNaN(number))
+        {
+            return PofTags.NaN;
+        }
+        return number < 0 ? PofTags.NegativeInfinity : PofTags.PositiveInfinity;
     }
 
     private void WriteCompact(int index, int tag)
