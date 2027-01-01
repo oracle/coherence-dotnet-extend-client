@@ -29,6 +29,6 @@ With JDK 21, Maven, Python 3 and the .NET 10 and 11 SDKs on your path, run the f
 python3 tests/scripts/test-extend-readiness.py
 ```
 
-This standalone check uses the [release resolver](../scripts/coherence-releases.py) to select mainline and the latest 14.1.1.0.x patch. Maven resolves their runtime classpaths with this fixture's POM. The [client](../ExtendReadiness/Program.cs) starts temporary loopback clusters on dynamic ports, independently of the regular two-member test servers.
+CI runs this check on Linux, macOS and Windows using the [release resolver](../scripts/coherence-releases.py) output. It tests both the active YY.MM release and mainline against the latest 14.1.1.0.x patch. Local runs resolve the same versions. Maven resolves their runtime classpaths with this fixture's POM. The [client](../ExtendReadiness/Program.cs) starts temporary loopback clusters on dynamic ports, independently of the regular two-member test servers.
 
 For each runtime, the same typed cache handle must report not ready without storage, become ready after a storage member joins, and report unknown destruction state after the proxy stops. Replacing the proxy with the older version must disable readiness while keeping ordinary cache operations available. Finally, a classic client destroys that cache and the typed handle must observe the remote closure.

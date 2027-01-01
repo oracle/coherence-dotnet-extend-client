@@ -4,6 +4,7 @@
 """Check readiness across storage recovery and reconnect to an older proxy."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -27,16 +28,18 @@ def classpath(version, folder):
 
 def main():
     resolver = ROOT / "tests/scripts/coherence-releases.py"
-    releases = json.loads(subprocess.check_output([sys.executable, resolver]))
-    latest = next(row["version"] for row in releases if row["version"].endswith("-SNAPSHOT"))
+    releases = json.loads(os.environ.get("COHERENCE_RELEASES") or subprocess.check_output([sys.executable, resolver]))
+    stable, snapshot = (row["version"] for row in releases[-2:])
     legacy = next(row["version"] for row in releases if row["version"].startswith("14.1.1-"))
     with tempfile.TemporaryDirectory() as work:
-        paths = [classpath(version, Path(work)) for version in (latest, legacy)]
+        older = classpath(legacy, Path(work))
         subprocess.run(["dotnet", "build", "-c", "Release", "-m:1"], cwd=CLIENT, check=True)
-        for tfm in ("net10.0", "net11.0"):
-            print(f"Testing {tfm} against {latest} and {legacy}", flush=True)
-            app = CLIENT / "bin/Release" / tfm / "ExtendReadiness.dll"
-            subprocess.run(["dotnet", app, *paths], cwd=CLIENT, check=True)
+        for version in (stable, snapshot):
+            current = classpath(version, Path(work))
+            for tfm in ("net10.0", "net11.0"):
+                print(f"Testing {tfm} against {version} and {legacy}", flush=True)
+                app = CLIENT / "bin/Release" / tfm / "ExtendReadiness.dll"
+                subprocess.run(["dotnet", app, current, older], cwd=CLIENT, check=True)
 
 
 if __name__ == "__main__":
