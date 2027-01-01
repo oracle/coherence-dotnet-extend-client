@@ -61,6 +61,10 @@ public class TypedSessionTests
             var survivor = closeFirst ? right : left;
             await closed.DisposeAsync();
             await closed.DisposeAsync();
+            Assert.IsTrue(stale.IsReleased);
+            Assert.IsNull(stale.IsDestroyed);
+            Assert.IsFalse(survivor.IsReleased);
+            Assert.AreEqual(false, survivor.IsDestroyed);
             await Check.ThatAsync(() => stale.GetAsync(id), Throws.TypeOf<ObjectDisposedException>());
             await Check.ThatAsync(() => closed.GetCacheAsync<string, string>(name),
                 Throws.TypeOf<ObjectDisposedException>());

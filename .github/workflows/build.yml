@@ -79,6 +79,47 @@ jobs:
           python3 tests/scripts/test-classic-packages.py
         }
 
+  extend-readiness:
+    name: Extend lifecycle and tracing on ${{ matrix.os }}
+    needs: resolve-releases
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macOS-latest]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.x
+          11.x
+    - uses: actions/setup-java@v6
+      with:
+        distribution: 'oracle'
+        java-version: '21'
+    - name: Run Extend readiness and recovery on .NET 10 and 11
+      id: readiness
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-extend-readiness.py
+        } else {
+          python3 tests/scripts/test-extend-readiness.py
+        }
+    - name: Test Extend tracing with Java on .NET 10 and 11
+      if: ${{ !cancelled() && (steps.readiness.outcome == 'success' || steps.readiness.outcome == 'failure') }}
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-extend-tracing.py
+        } else {
+          python3 tests/scripts/test-extend-tracing.py
+        }
+
   test:
     name: Test on ${{ matrix.os }} against Coherence ${{ matrix.release.version }}
     needs: [build, resolve-releases]

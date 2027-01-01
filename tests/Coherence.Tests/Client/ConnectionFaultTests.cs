@@ -6,16 +6,20 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
 using NUnit.Framework;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
+using Oracle.Coherence.Client.Processing;
+using Tangosol.Net.Impl;
 using Tangosol.Net;
 using Check = NUnit.Framework.Assert;
 
@@ -83,6 +87,11 @@ public class ConnectionFaultTests
             {
                 Assert.IsInstanceOf<RequestTimeoutException>(cause);
             }
+            if (fault is "disconnect" or "remove")
+            {
+                Assert.IsFalse(cache.IsReleased);
+                Assert.IsNull(cache.IsDestroyed);
+            }
             link.Resume();
             if (fault != "dispose")
             {
@@ -91,6 +100,7 @@ public class ConnectionFaultTests
                 var reads = await Task.WhenAll(Enumerable.Range(0, 16)
                     .Select(_ => cache.GetAsync(key))).WaitAsync(Limit);
                 Assert.IsTrue(reads.All(value => value == new CacheValue<string>(true, "later")));
+                Assert.AreEqual(false, cache.IsDestroyed);
                 Assert.AreEqual(fault is "disconnect" or "remove" ? 2 : 1, link.Connections);
             }
             Assert.AreEqual("later", classic[key]);
@@ -100,6 +110,67 @@ public class ConnectionFaultTests
             link.Resume();
             classic.Remove(key);
         }
+    }
+
+    [Test]
+    public async Task ExistingAggregationSurvivesChannelReconnect()
+    {
+        string name = $"dist-typed-reconnect-{Guid.NewGuid():N}";
+        using var classic = (SafeNamedCache)CacheFactory.GetCache(name);
+        if (((RemoteNamedCache)classic.NamedCache).Channel.MessageFactory.Version < 13)
+        {
+            return;
+        }
+        await using var link = new TestLink("10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<int, long>(name);
+        await using var sum = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.LongSum());
+        try
+        {
+            await cache.PutAsync(1, 23L);
+            Assert.AreEqual(23L, await sum.AggregateAsync());
+            link.Disconnect();
+            Check.That(() => cache.IsDestroyed, Is.Null.After(10000, 50));
+            classic[1] = 42L;
+            Assert.AreEqual(42L, await sum.AggregateAsync());
+            Assert.AreEqual(2, link.Connections);
+        }
+        finally
+        {
+            await sum.RemoveAsync();
+            classic.Clear();
+        }
+    }
+
+    [Test]
+    public async Task UnconfirmedAggregationRemovalInvalidatesHandle()
+    {
+        string name = $"dist-typed-unconfirmed-{Guid.NewGuid():N}";
+        using var classic = (SafeNamedCache)CacheFactory.GetCache(name);
+        if (((RemoteNamedCache)classic.NamedCache).Channel.MessageFactory.Version < 13)
+        {
+            return;
+        }
+        await using var link = new TestLink("10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<int, long>(name);
+        await using var count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count());
+        using var cancel = new CancellationTokenSource();
+        try
+        {
+            var reply = link.HoldReply();
+            var removing = count.RemoveAsync(cancel.Token);
+            await reply.WaitAsync(Limit);
+            var queued = count.RemoveAsync();
+            cancel.Cancel();
+            await Check.ThatAsync(() => removing.WaitAsync(Limit), Throws.TypeOf<UncertainMutationException>());
+            await Check.ThatAsync(() => queued.WaitAsync(Limit), Throws.TypeOf<ObjectDisposedException>());
+        }
+        finally
+        {
+            link.Resume();
+        }
+        Assert.IsFalse((await cache.GetAsync(1)).Found);
     }
 
     [Test]
@@ -154,6 +225,48 @@ public class ConnectionFaultTests
         }
     }
 
+    [Test]
+    public async Task TracesFollowEachNegotiatedChannelAcrossReconnect()
+    {
+        using var classic = (Tangosol.Net.Impl.SafeNamedCache)CacheFactory.GetCache(Name);
+        var remote = (Tangosol.Net.Impl.RemoteNamedCache)classic.NamedCache;
+        bool namedCache = remote.Channel.MessageFactory.Version >= 12;
+        bool service = ((Tangosol.Net.Impl.RemoteCacheService)remote.CacheService).Channel.MessageFactory.Version >= 2;
+
+        using var requests = new MemoryStream();
+        await using var link = new TestLink("10s", requests);
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        using var current = new Activity("open").SetIdFormat(ActivityIdFormat.W3C).Start();
+        var cache = await session.GetCacheAsync<string, string>(Name);
+        CheckFrames(service);
+
+        await cache.GetAsync("before");
+        CheckFrames(namedCache);
+        link.Disconnect();
+        Check.That(() => cache.IsDestroyed, Is.Null.After(10000, 50));
+        await cache.GetAsync("after").WaitAsync(Limit);
+        Assert.AreEqual(2, link.Connections);
+        CheckFrames(service || namedCache);
+        await cache.GetAsync("recovered");
+        CheckFrames(namedCache);
+        current.Stop();
+        await cache.GetAsync("unrelated");
+        CheckFrames(false);
+
+        void CheckFrames(bool traced)
+        {
+            // Inspect the complete request bytes after the response, independent of TCP chunk boundaries.
+            string bytes;
+            lock (requests)
+            {
+                bytes = Encoding.ASCII.GetString(requests.ToArray());
+                requests.SetLength(0);
+            }
+            Assert.AreEqual(traced, bytes.Contains("traceparent"));
+            Assert.AreEqual(traced, bytes.Contains(current.Id));
+        }
+    }
+
     /// <summary>Loopback bridge to the fixture's unfiltered POF proxy. No frame parsing.</summary>
     private sealed class TestLink : IAsyncDisposable
     {
@@ -165,8 +278,11 @@ public class ConnectionFaultTests
         private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _connections;
 
-        public TestLink(string timeout)
+        private readonly MemoryStream _capture;
+
+        public TestLink(string timeout, MemoryStream capture = null)
         {
+            _capture = capture;
             _listener.Start();
             int port = ((IPEndPoint) _listener.LocalEndpoint).Port;
             File.WriteAllText(Config, $"""
@@ -234,21 +350,30 @@ public class ConnectionFaultTests
                 using var connection = CancellationTokenSource.CreateLinkedTokenSource(token);
                 var inbound = client.GetStream();
                 var outbound = server.GetStream();
-                var requests = inbound.CopyToAsync(outbound, connection.Token);
-                var responses = ForwardRepliesAsync(outbound, inbound, connection.Token);
+                var requests = _capture == null
+                    ? inbound.CopyToAsync(outbound, connection.Token)
+                    : ForwardAsync(inbound, outbound, connection.Token, requests: true);
+                var responses = ForwardAsync(outbound, inbound, connection.Token, requests: false);
                 await Task.WhenAny(requests, responses);
                 connection.Cancel();
                 await Task.WhenAll(requests, responses).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
 
-        private async Task ForwardRepliesAsync(NetworkStream from, NetworkStream to, CancellationToken token)
+        private async Task ForwardAsync(NetworkStream from, NetworkStream to, CancellationToken token, bool requests)
         {
             var buffer = new byte[8192];
             int count;
             while ((count = await from.ReadAsync(buffer, token)) > 0)
             {
-                if (_arrived?.TrySetResult() == true)
+                if (requests)
+                {
+                    lock (_capture)
+                    {
+                        _capture.Write(buffer, 0, count);
+                    }
+                }
+                else if (_arrived?.TrySetResult() == true)
                 {
                     await _resume.Task.WaitAsync(token);
                 }

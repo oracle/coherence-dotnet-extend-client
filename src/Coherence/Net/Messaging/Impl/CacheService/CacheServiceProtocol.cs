@@ -49,7 +49,7 @@ namespace Tangosol.Net.Messaging.Impl.CacheService
         /// </summary>
         protected CacheServiceProtocol()
         {
-            CurrentVersion   = 1;
+            CurrentVersion   = 2;
             SupportedVersion = 1;
         }
 

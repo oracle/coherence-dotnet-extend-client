@@ -6,10 +6,17 @@
  */
 using System.Collections;
 
+using Oracle.Coherence.Client.Processing;
+using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
 using Tangosol.Net.Messaging.Impl;
 using Tangosol.Net.Messaging.Impl.NamedCache;
+using Tangosol.Util;
+using Tangosol.Util.Aggregator;
+using Tangosol.Util.Extractor;
+using Tangosol.Util.Filter;
+using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRequest.OperationCode;
 
 namespace Oracle.Coherence.Client.Extend;
 
@@ -19,6 +26,9 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
     private readonly Lock _gate = new();
     private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
     private bool _closed;
+
+    // Read under _gate. A reconnect that is pending or failed has no usable channel.
+    private IChannel? CurrentChannel => _endpoint.IsCompletedSuccessfully ? _endpoint.Result.Channel : null;
 
     // Only a new operation may reconnect. Each request uses the same snapshot
     // for conversion, dispatch and completion, even if its channel later dies.
@@ -30,7 +40,11 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
             ObjectDisposedException.ThrowIf(_closed, this);
             if (_endpoint.IsCompleted)
             {
-                var current = _endpoint.IsCompletedSuccessfully ? _endpoint.Result.Channel : null;
+                var current = CurrentChannel;
+                if (current is Channel { ClosedByPeer: true })
+                {
+                    throw new InvalidOperationException("The cache was destroyed. Release this handle before reacquiring it.");
+                }
                 var closing = (current as Channel)?.Closing;
                 if (closing != null || current?.IsOpen != true)
                 {
@@ -57,6 +71,78 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         internal RemoteNamedCache Cache { get; } = cache;
         internal IChannel Channel { get; } = cache.Channel
             ?? throw new ConnectionException("The Extend channel closed during acquisition.");
+    }
+
+    public bool? IsDestroyed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var current = CurrentChannel;
+                // NamedCacheProxy closes just this channel when the cache is destroyed.
+                if (current is Channel { ClosedByPeer: true })
+                {
+                    return true;
+                }
+                return !_closed && current is Channel { IsOpen: true, Closing: null } ? false : null;
+            }
+        }
+    }
+
+    public async Task<bool> IsReadyAsync(CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        // The factory belongs to this channel. Re-evaluate its version after reconnect.
+        var request = (ReadyRequest)endpoint.Channel.MessageFactory.CreateMessage(ReadyRequest.TYPE_ID);
+        var result = await SendAsync(endpoint, request, false, token).ConfigureAwait(false);
+        return result is bool ready ? ready : throw new InvalidDataException("Expected a Boolean readiness response.");
+    }
+
+    public async Task<object?> ContinuousAggregationAsync(
+        AggregateKind kind, AggregateAction action, CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var request = (ContinuousAggregationRequest)endpoint.Channel.MessageFactory
+            .CreateMessage(ContinuousAggregationRequest.TYPE_ID);
+        request.Filter = AlwaysFilter.Instance;
+        request.Aggregator = kind switch
+        {
+            AggregateKind.Count => new Count(),
+            AggregateKind.LongSum => new LongSum(IdentityExtractor.Instance),
+            _ => throw new NotSupportedException($"Unsupported aggregation {kind}.")
+        };
+        request.Operation = action switch
+        {
+            AggregateAction.Register => Operation.Register,
+            AggregateAction.Query => Operation.Query,
+            AggregateAction.Remove => Operation.Remove,
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+
+        try
+        {
+            var result = await SendAsync(endpoint, request, action != AggregateAction.Query, token)
+                .ConfigureAwait(false);
+            return result is Binary ? endpoint.Cache.FromBinaryConverter.Convert(result) : result;
+        }
+        catch (PortableException error) when (UnsupportedService(error))
+        {
+            // Only the service can inspect the capabilities of its current storage owners.
+            throw new NotSupportedException("The cache service does not support continuous aggregation.", error);
+        }
+    }
+
+    private static bool UnsupportedService(PortableException error)
+    {
+        for (var cause = error; cause != null; cause = cause.InnerException as PortableException)
+        {
+            if (cause.Name == "Portable(java.lang.UnsupportedOperationException)")
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)

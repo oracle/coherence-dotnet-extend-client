@@ -209,6 +209,19 @@ public class RequestCompletionTests
         }
     }
 
+    [TestCase(true, false, true)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, false)]
+    public void OnlyACleanPeerCloseOnALiveConnectionSignalsDestruction(
+        bool connected, bool hasCause, bool destroyed)
+    {
+        var connection = new Connection { IsOpen = connected, ConnectionManager = new TcpInitiator() };
+        var channel = new TestChannel(connection);
+        channel.CloseFromPeer(hasCause ? new ConnectionException("Proxy failure") : null);
+        Assert.IsFalse(channel.IsOpen);
+        Assert.AreEqual(destroyed, channel.ClosedByPeer);
+    }
+
     [Test]
     public void FailedPostUnregisters()
     {
@@ -233,6 +246,9 @@ public class RequestCompletionTests
             Connection = connection ?? new Connection { ConnectionManager = new TcpInitiator() };
             IsOpen = true;
         }
+
+        // The test drives the close directly without an initiator service thread.
+        public override void Close(bool notify, Exception e) => CloseInternal(notify, e, 0);
 
         public Request.RequestStatus Begin() => (Request.RequestStatus)Send(new GetAllRequest());
 

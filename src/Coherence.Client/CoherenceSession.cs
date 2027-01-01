@@ -4,6 +4,8 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using Oracle.Coherence.Client.Processing;
+
 namespace Oracle.Coherence.Client;
 
 // Only the provider translates these operations into protocol messages.
@@ -14,6 +16,15 @@ internal interface ISessionTransport : IAsyncDisposable
 
 internal interface ICacheTransport : IAsyncDisposable
 {
+    bool? IsDestroyed => null;
+    Task<bool> IsReadyAsync(CancellationToken token) =>
+        token.IsCancellationRequested
+            ? Task.FromCanceled<bool>(token)
+            : Task.FromException<bool>(new NotSupportedException("This provider does not support cache readiness."));
+
+    Task<object?> ContinuousAggregationAsync(AggregateKind kind, AggregateAction action, CancellationToken token) =>
+        Task.FromException<object?>(new NotSupportedException("This provider does not support continuous aggregation."));
+
     Task<CacheValue<object?>> GetAsync(object key, CancellationToken token);
     Task PutAsync(object key, object? value, CancellationToken token);
     Task RemoveAsync(object key, CancellationToken token);
@@ -117,11 +128,18 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
 
         public string Name { get; } = name;
 
+        public bool IsReleased => _released || owner._disposed;
+
+        public bool? IsDestroyed => cache.IsDestroyed;
+
+        public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) =>
+            ActiveCache.IsReadyAsync(cancellationToken);
+
         protected ICacheTransport ActiveCache
         {
             get
             {
-                ObjectDisposedException.ThrowIf(_released || owner._disposed, this);
+                ObjectDisposedException.ThrowIf(IsReleased, this);
                 return cache;
             }
         }
@@ -141,6 +159,17 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     private sealed class NamedCache<TKey, TValue>(CoherenceSession session, string name, ICacheTransport cache)
         : CacheHandle(session, name, cache), INamedCache<TKey, TValue> where TKey : notnull
     {
+        public async Task<IContinuousAggregator<TResult>> RegisterContinuousAggregationAsync<TResult>(
+            ContinuousAggregation<TResult> definition, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(definition);
+            cancellationToken.ThrowIfCancellationRequested();
+            Task<object?> Execute(AggregateAction action, CancellationToken token) =>
+                ActiveCache.ContinuousAggregationAsync(definition.Kind, action, token);
+            await Execute(AggregateAction.Register, cancellationToken).ConfigureAwait(false);
+            return new ContinuousAggregator<TResult>(Execute);
+        }
+
         public async Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);

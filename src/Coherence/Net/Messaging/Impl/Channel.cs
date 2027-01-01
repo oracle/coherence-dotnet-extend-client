@@ -110,6 +110,16 @@ namespace Tangosol.Net.Messaging.Impl
             set { m_isOpen = value; }
         }
 
+        // Keep a graceful peer notification distinct from a local release or a
+        // connection failure. The protocol using the channel interprets it.
+        internal bool ClosedByPeer => m_closedByPeer;
+
+        internal void CloseFromPeer(Exception cause)
+        {
+            m_closedByPeer = cause == null && IsOpen && Connection is Connection { IsOpen: true, Closing: null };
+            Close(false, cause);
+        }
+
         internal Task Closing => (Connection as Connection)?.Closing ?? Volatile.Read(ref m_closing)?.Task;
 
         /// <summary>
@@ -896,6 +906,7 @@ namespace Tangosol.Net.Messaging.Impl
             Debug.Assert(MessageFactory != null);
             Debug.Assert(Serializer     != null);
 
+            m_closedByPeer = false;
             Volatile.Write(ref m_closing, null);
             IsOpen = true;
 
@@ -989,7 +1000,7 @@ namespace Tangosol.Net.Messaging.Impl
             }
             try
             {
-                if (message is IRequest)
+                if (message is IRequest && message is not NamedCache.NoStorageMembers)
                 {
                     IRequest request = message as IRequest;
                     try
@@ -1949,6 +1960,7 @@ namespace Tangosol.Net.Messaging.Impl
         private volatile bool m_isOpen;
 
         private TaskCompletionSource m_closing;
+        private volatile bool m_closedByPeer;
 
         /// <summary>
         /// The optional <b>IReceiver</b> that processes unsolicited
