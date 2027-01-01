@@ -164,7 +164,7 @@ internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
 }
 
 internal sealed partial class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
-    : ICacheTransport, IProcessorTransport
+    : ProcessorDispatch, ICacheTransport, IProcessorTransport
 {
     private GrpcSession.Binding _binding = first;
 
@@ -335,15 +335,7 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         return SendAsync(NamedCacheRequestType.Put, request, token, name);
     }
 
-    public Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
-        CacheValue<object?> replacement, CancellationToken token) =>
-        InvokeCoreAsync(key, ConditionalMutation.Create(expected, replacement), true, ConditionalMutation.Applied, token);
-
-    public Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition,
-        CancellationToken token) =>
-        InvokeCoreAsync(key, CacheProcessors.Create(definition), definition.Mutates, CacheProcessors.Read<TResult>, token);
-
-    private async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+    protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
         Func<object?, TResult> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

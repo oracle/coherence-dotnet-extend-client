@@ -21,7 +21,7 @@ using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRe
 namespace Oracle.Coherence.Client.Extend;
 
 internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
-    : ICacheTransport, IProcessorTransport
+    : ProcessorDispatch, ICacheTransport, IProcessorTransport
 {
     private readonly Lock _gate = new();
     private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
@@ -267,15 +267,7 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    public Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
-        CacheValue<object?> replacement, CancellationToken token) =>
-        InvokeCoreAsync(key, ConditionalMutation.Create(expected, replacement), true, ConditionalMutation.Applied, token);
-
-    public Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition,
-        CancellationToken token) =>
-        InvokeCoreAsync(key, CacheProcessors.Create(definition), definition.Mutates, CacheProcessors.Read<TResult>, token);
-
-    private async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+    protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
         Func<object?, TResult> read, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);

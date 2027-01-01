@@ -12,6 +12,21 @@ using Tangosol.Util.Processor;
 
 namespace Oracle.Coherence.Client;
 
+/// <summary>Dispatch both conditional writes and typed operations through the provider's Invoke request.</summary>
+internal abstract class ProcessorDispatch
+{
+    public Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token) =>
+        InvokeCoreAsync(key, ConditionalMutation.Create(expected, replacement), true, ConditionalMutation.Applied, token);
+
+    public Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition,
+        CancellationToken token) =>
+        InvokeCoreAsync(key, CacheProcessors.Create(definition), definition.Mutates, CacheProcessors.Read<TResult>, token);
+
+    protected abstract Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+        Func<object?, TResult> read, CancellationToken token);
+}
+
 /// <summary>Both transports send the same POF entry processors.</summary>
 internal static class CacheProcessors
 {
