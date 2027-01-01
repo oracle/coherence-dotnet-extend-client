@@ -11,6 +11,11 @@
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
   </PropertyGroup>
 
+  <!-- Share wire logic without adding a runtime dependency to the classic package. -->
+  <ItemGroup>
+    <Compile Include="../Coherence.Pof/Wire/*.cs" Link="IO/Pof/Wire/%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <!-- Strong name configuration -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <AssemblyOriginatorKeyFile>../../keys/Coherence-AssemblyKey.snk</AssemblyOriginatorKeyFile>

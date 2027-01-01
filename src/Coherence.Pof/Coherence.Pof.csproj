@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Client.props" />
+  <PropertyGroup>
+    <Description>Standalone Oracle Coherence POF scalar serialization and binary envelopes.</Description>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="../../assets/nuget-client-readme.md" />
+    <Content Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

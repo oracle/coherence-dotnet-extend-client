@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -7,6 +7,8 @@
 using System;
 using System.IO;
 using System.Text;
+
+using Oracle.Coherence.Pof.Wire;
 
 using Tangosol.Util;
 using Tangosol.IO.Pof;
@@ -73,24 +75,7 @@ namespace Tangosol.IO
         /// </exception>
         public virtual Int32 ReadPackedInt32()
         {
-            int  b     = ReadByte();
-            int  n     = b & 0x3F;          // only 6 bits of data in first byte
-            int  bits  = 6;
-            bool isNeg = (b & 0x40) != 0;   // seventh bit is a sign bit
-
-            while ((b & 0x80) != 0)         // eighth bit is the continuation bit
-            {
-                b = ReadByte();
-                n |= ((b & 0x7F) << bits);
-                bits += 7;
-            }
-
-            if (isNeg)
-            {
-                n = ~n;
-            }
-
-            return n;
+            return PackedInteger.Read<int>(this);
         }
 
         /// <summary>
@@ -115,24 +100,7 @@ namespace Tangosol.IO
         /// </exception>
         public virtual Int64 ReadPackedInt64()
         {
-            int  b     = ReadByte();
-            long l     = b & 0x3F;          // only 6 bits of data in first byte
-            int  bits  = 6;
-            bool isNeg = (b & 0x40) != 0;   // seventh bit is a sign bit
-
-            while ((b & 0x80) != 0)         // eighth bit is the continuation bit
-            {
-                b = ReadByte();
-                l |= (((long) (b & 0x7F)) << bits);
-                bits += 7;
-            }
-
-            if (isNeg)
-            {
-                l = ~l;
-            }
-
-            return l;
+            return PackedInteger.Read<long>(this);
         }
 
         /// <summary>

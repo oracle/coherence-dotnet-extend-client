@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Coherence\Coherence.csproj" />
+    <ProjectReference Include="..\..\src\Coherence.Pof\Coherence.Pof.csproj" />
     <ProjectReference Include="..\Coherence.Tests\Coherence.Tests.csproj" />
   </ItemGroup>
 

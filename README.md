@@ -1,6 +1,6 @@
 <!--
 
-  Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -58,6 +58,7 @@ For more details on how to obtain and use Coherence, please see the Coherence CE
 ## Getting Started
 
 For the async-first development preview, see [Typed Coherence sessions](assets/nuget-client-readme.md) and the [experimental gRPC provider](src/Coherence.Client.Grpc/README.md).
+For scalar serialization and binary key decoration without a client dependency, see the [standalone POF preview](src/Coherence.Pof/README.md).
 To use instrumented Java `@PortableType` classes, see [Generating compatible C# models](tools/portable-type/README.md).
 In a source checkout, reference [Coherence.Client.Extend](src/Coherence.Client.Extend/Coherence.Client.Extend.csproj) to try the new API alongside the classic client. The [implementation plan](.github/plans/dotnet-client-modernization.md) describes the remaining phases.
 
@@ -375,7 +376,16 @@ dotnet build --configuration Release
 python3 tests/scripts/test-classic-packages.py
 ```
 
-The check compares both classic packages with the baseline using .NET SDK package validation. On each target framework it builds a fresh [consumer](tests/ClassicConsumer) from local NuGet packages and runs the baseline consumer again with just the two client assemblies replaced. It checks the loaded assembly identities, XML configuration, embedded resources and a custom POF round trip using a local cache. No server is required.
+The check compares both classic packages with the baseline using .NET SDK package validation. On each target framework it builds a fresh [consumer](tests/ClassicConsumer) from local NuGet packages and runs the baseline consumer before the upgrade, after replacing the two client assemblies and after restoring the originals. It checks the loaded assembly identities, XML configuration, embedded resources and a custom POF round trip using a local cache. No server is required.
+
+The following commands run the [standalone POF consumer](tests/PofConsumer) from the repository root after a Release build. Use the same Java 21 and Maven setup as the integration fixture. No proxy needs to be running.
+
+```sh
+mvn -f tests/test-server/pom.xml -s tests/test-server/.mvn/settings.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:build-classpath -Dmdep.outputFile=target/fixture-classpath.txt
+python3 tests/scripts/test-pof-package.py
+```
+
+The check packs `Coherence.Pof` into a temporary feed, restores with an empty package cache and verifies the assembly identity, dependencies, XML docs and symbols. It compares decorated key bytes with Java in both directions on .NET 10 and 11. CI repeats this check for every resolved CE line on all three platforms.
 
 ## Documentation
 

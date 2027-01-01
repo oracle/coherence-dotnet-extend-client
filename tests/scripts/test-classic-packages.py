@@ -102,12 +102,19 @@ def main():
             expected = test(old / tfm)
             current = test(new / tfm)
             # Leave the old executable, deps file and configuration untouched.
+            backup = root / "rollback" / tfm
+            backup.mkdir(parents=True)
             for name in PACKAGES:
-                shutil.copyfile(new / tfm / f"{name}.dll", old / tfm / f"{name}.dll")
+                library = old / tfm / f"{name}.dll"
+                shutil.copyfile(library, backup / library.name)
+                shutil.copyfile(new / tfm / library.name, library)
             upgraded = test(old / tfm)
-            if expected != current or expected != upgraded:
-                raise RuntimeError(f"{tfm} identity mismatch\n{expected}\n{current}\n{upgraded}")
-            print(f"{tfm} fresh install and binary upgrade passed\n{expected}", flush=True)
+            for library in backup.glob("*.dll"):
+                shutil.copyfile(library, old / tfm / library.name)
+            rolled_back = test(old / tfm)
+            if not expected == current == upgraded == rolled_back:
+                raise RuntimeError(f"{tfm} identity mismatch\n{expected}\n{current}\n{upgraded}\n{rolled_back}")
+            print(f"{tfm} fresh install, binary upgrade and rollback passed\n{expected}", flush=True)
 
 
 if __name__ == "__main__":

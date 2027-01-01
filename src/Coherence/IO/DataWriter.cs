@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -8,6 +8,8 @@
 using System;
 using System.IO;
 using System.Text;
+
+using Oracle.Coherence.Pof.Wire;
 
 using Tangosol.Util;
 using Tangosol.IO.Pof;
@@ -73,40 +75,7 @@ namespace Tangosol.IO
         /// </exception>
         public virtual void WritePackedInt32(int n)
         {
-            byte[] buffer = new byte[5];
-            int    cb     = 0;
-
-            // first byte contains sign bit (bit 7 set if neg)
-            int b = 0;
-            if (n < 0)
-            {
-                b = 0x40;
-                n = ~n;
-            }
-
-            // first byte contains only 6 data bits
-            b |= (byte) (n & 0x3F);
-            n >>= 6;
-
-            while (n != 0)
-            {
-                b |= 0x80;          // bit 8 is a continuation bit
-                buffer[cb++] = (byte) b;
-
-                b = (n & 0x7F);
-                n >>= 7;
-            }
-
-            if (cb == 0)
-            {
-                // one-byte format
-                Write((byte) b);
-            }
-            else
-            {
-                buffer[cb++] = (byte) b;
-                Write(buffer, 0, cb);
-            }
+            PackedInteger.Write(this, n);
         }
 
         /// <summary>
@@ -131,40 +100,7 @@ namespace Tangosol.IO
         /// </exception>
         public virtual void WritePackedInt64(long l)
         {
-            byte[] buffer = new byte[10];
-            int    cb     = 0;
-
-            // first byte contains sign bit (bit 7 set if neg)
-            int b = 0;
-            if (l < 0)
-            {
-                b = 0x40;
-                l = ~l;
-            }
-
-            // first byte contains only 6 data bits
-            b |= (byte) (((int) l) & 0x3F);
-            l >>= 6;
-
-            while (l != 0)
-            {
-                b |= 0x80; // bit 8 is a continuation bit
-                buffer[cb++] = (byte) b;
-
-                b = (((int) l) & 0x7F);
-                l >>= 7;
-            }
-
-            if (cb == 0)
-            {
-                // one-byte format
-                Write((byte) b);
-            }
-            else
-            {
-                buffer[cb++] = (byte) b;
-                Write(buffer, 0, cb);
-            }
+            PackedInteger.Write(this, l);
         }
 
         /// <summary>
