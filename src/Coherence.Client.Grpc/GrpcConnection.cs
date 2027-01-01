@@ -14,7 +14,7 @@ using Oracle.Coherence.Client.Grpc.Protocol;
 namespace Oracle.Coherence.Client.Grpc;
 
 /// <summary>One CacheService subchannel. Correlate unary and bounded batch responses by request ID.</summary>
-internal sealed class GrpcConnection : IAsyncDisposable
+internal sealed partial class GrpcConnection : IAsyncDisposable
 {
     private readonly GrpcChannel _channel;
     private readonly AsyncDuplexStreamingCall<ProxyRequest, ProxyResponse> _call;
@@ -320,12 +320,9 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 var response = _call.ResponseStream.Current;
                 if (response.Id == 0)
                 {
-                    if (response.Message?.Unpack<NamedCacheResponse>() is { Type: ResponseType.Destroyed } destroyed)
+                    if (response.Message != null)
                     {
-                        lock (_gate)
-                        {
-                            _destroyed.Add(destroyed.CacheId);
-                        }
+                        ReceiveEvent(response.Message.Unpack<NamedCacheResponse>());
                     }
                     continue;
                 }
@@ -426,6 +423,7 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 pending.Completion.TrySetException(pending.LostConfirmation(reason));
             }
             _pending.Clear();
+            StopListeners(reason);
         }
         _stop.Cancel();
     }

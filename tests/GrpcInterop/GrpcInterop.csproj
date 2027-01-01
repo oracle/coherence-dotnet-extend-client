@@ -14,5 +14,6 @@
     <ProjectReference Include="../../src/Coherence.Client.Extend/Coherence.Client.Extend.csproj" />
     <ProjectReference Include="../../src/Coherence.Client.Grpc/Coherence.Client.Grpc.csproj" />
     <Compile Include="$(GeneratedModels)/Models.g.cs" />
+    <Compile Include="../Coherence.Tests/Client/CacheEventChecks.cs" Link="CacheEventChecks.cs" />
   </ItemGroup>
 </Project>

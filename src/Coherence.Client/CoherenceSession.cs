@@ -4,6 +4,7 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using Oracle.Coherence.Client.Events;
 using Oracle.Coherence.Client.Processing;
 using Oracle.Coherence.Client.Query;
 
@@ -131,8 +132,19 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
         }
     }
 
-    private abstract class CacheHandle(CoherenceSession owner, string name, ICacheTransport cache)
+    private abstract class CacheHandle(CoherenceSession owner, string name, ICacheTransport cache) : IEventSource
     {
+        private readonly CacheSubscriptions _events = new(cache, owner._shutdown.Token);
+
+        CacheSubscriptions IEventSource.Events
+        {
+            get
+            {
+                _ = ActiveCache;
+                return _events;
+            }
+        }
+
         private volatile bool _released;
 
         public string Name { get; } = name;
@@ -215,7 +227,14 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
         internal async Task CloseAsync()
         {
             _released = true;
-            await cache.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await _events.CloseAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await cache.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 

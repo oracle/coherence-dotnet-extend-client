@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.Security;
 using Oracle.Coherence.Client;
+using Oracle.Coherence.Client.Events;
 using Oracle.Coherence.Client.Grpc;
 using Oracle.Coherence.Client.Processing;
 using ClassicCache = Tangosol.Net.INamedCache;
@@ -93,6 +94,8 @@ internal static class LostConfirmation
                 return;
             }
             var cache = await session.GetCacheAsync<string, string>(name, token);
+            await using var subscription = fault is "disconnect" or "dispose"
+                ? await cache.SubscribeAsync(cancellationToken: token) : null;
             using var caller = new CancellationTokenSource();
             hold.SetResult();
             Task write = fault switch
@@ -113,6 +116,7 @@ internal static class LostConfirmation
             else if (fault == "dispose")
             {
                 await CloseAsync().WaitAsync(token);
+                await subscription!.Completion.WaitAsync(token);
             }
             else if (fault is "disconnect" or CloseReconnect)
             {
@@ -137,6 +141,16 @@ internal static class LostConfirmation
             resume.SetResult();
             if (fault is "disconnect" or CloseReconnect)
             {
+                if (subscription != null)
+                {
+                    var ended = subscription.Completion;
+                    await ended.WaitAsync(token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    if (ended.Exception?.InnerException is not IOException)
+                    {
+                        throw new InvalidDataException("The listener did not report a lost stream.");
+                    }
+                    Console.WriteLine("A broken gRPC stream terminated its previous listener.");
+                }
                 await CheckRecoveryAsync(listener, endpoint, cache, key, fault == CloseReconnect ? CloseAsync : null, token);
             }
             else if (fault != "dispose" && (await cache.GetAsync(key, token)).Value != Later)
@@ -196,7 +210,16 @@ internal static class LostConfirmation
             {
                 throw new InvalidDataException("Concurrent reads did not share one replacement connection.");
             }
-            Console.WriteLine("Same handle recovered on one new stream without replay.");
+            await using var live = await cache.SubscribeAsync(cancellationToken: token);
+            await using var events = live.ReadAllAsync(token).GetAsyncEnumerator(CancellationToken.None);
+            var marker = Guid.NewGuid().ToString();
+            await cache.PutAsync(marker, "new", token);
+            if (!await events.MoveNextAsync() || events.Current.Key != marker)
+            {
+                throw new InvalidDataException("Expected a fresh event after explicit resubscription.");
+            }
+            await cache.RemoveAsync(marker, token);
+            Console.WriteLine("Same handle recovered on one new stream without replay and resubscribed.");
         }
         finally
         {
