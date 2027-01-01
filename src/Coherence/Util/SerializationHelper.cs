@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -7,6 +7,8 @@
 using System;
 using System.IO;
 using System.Threading;
+
+using Oracle.Coherence.Pof.Wire;
 
 using Tangosol.IO;
 
@@ -127,110 +129,7 @@ namespace Tangosol.Util
         /// </exception>
         public static String ConvertUTF(byte[] ab, int of, int cb)
         {
-            // first run through the bytes determining if we have to
-            // translate them at all (they might all be in the range 0-127)
-            bool fAscii = true;
-            int ofch = 0;
-            int ofAsc = of;
-            int ofEnd = of + cb;
-            char[] ach = new char[cb];
-            for (; ofAsc < ofEnd; ++ofAsc)
-            {
-                int n = ab[ofAsc] & 0xFF;
-                if (n >= 0x80)
-                {
-                    // it's not all "ascii" data
-                    fAscii = false;
-                    break;
-                }
-                else
-                {
-                    ach[ofch++] = (char) n;
-                }
-            }
-
-            if (!fAscii)
-            {
-                for (; ofAsc < ofEnd; ++ofAsc)
-                {
-                    int ch = ab[ofAsc] & 0xFF;
-                    switch ((ch & 0xF0) >> 4)
-                    {
-                        case 0x0:
-                        case 0x1:
-                        case 0x2:
-                        case 0x3:
-                        case 0x4:
-                        case 0x5:
-                        case 0x6:
-                        case 0x7:
-                            // 1-byte format:  0xxx xxxx
-                            ach[ofch++] = (char)ch;
-                            break;
-
-                        case 0xC:
-                        case 0xD:
-                            {
-                                // 2-byte format:  110x xxxx, 10xx xxxx
-                                int ch2 = ab[++ofAsc] & 0xFF;
-                                if ((ch2 & 0xC0) != 0x80)
-                                {
-                                    throw new IOException(
-                                        "illegal leading UTF byte: " + ch2);
-                                }
-                                ach[ofch++] = (char)(((ch & 0x1F) << 6) | ch2 & 0x3F);
-                                break;
-                            }
-
-                        case 0xE:
-                            {
-                                // 3-byte format:  1110 xxxx, 10xx xxxx, 10xx xxxx
-                                int ch2 = ab[++ofAsc] & 0xFF;
-                                int ch3 = ab[++ofAsc] & 0xFF;
-                                if ((ch2 & 0xC0) != 0x80 || (ch3 & 0xC0) != 0x80)
-                                {
-                                    throw new IOException(
-                                        "illegal leading UTF bytes: " + ch2 + ", " + ch3);
-                                }
-                                ach[ofch++] = (char)(((ch & 0x0F) << 12) |
-                                                      ((ch2 & 0x3F) << 6) |
-                                                      ((ch3 & 0x3F)));
-                                break;
-                            }
-
-                        case 0xF:
-                            {
-                                // 4-byte format:  1111 0xxx, 10xx xxxx, 10xx xxxx, 10xx xxxx (supplemental plane)
-                                int ch2 = ab[++ofAsc] & 0xFF;
-                                int ch3 = ab[++ofAsc] & 0xFF;
-                                int ch4 = ab[++ofAsc] & 0xFF;
-                                if ((ch2 & 0xC0) != 0x80 || (ch3 & 0xC0) != 0x80 || (ch4 & 0xC0) != 0x80)
-                                {
-                                    throw new IOException(
-                                        "illegal leading UTF bytes: " + ch2 + ", " + ch3 + ", " + ch4);
-                                }
-                                int cp = ((ch & 0x07) << 18) |
-                                          ((ch2 & 0x3F) << 12) |
-                                          ((ch3 & 0x3F) << 6) |
-                                          (ch4 & 0x3F);
-                              
-                                cp = cp - 0x10000;
-                                char high = (char) (0xD800 + ((cp >> 10) & 0x3FF));
-                                char low  = (char) (0xDC00 + (cp & 0x3FF));
-
-                                ach[ofch++] = high;
-                                ach[ofch++] = low;
-                                break;
-                            }
-
-                        default:
-                            throw new IOException(
-                                "illegal leading UTF byte: " + ch);
-                    }
-                }
-            }
-
-            return new String(ach, 0, ofch);
+            return PofText.Decode(ab.AsSpan(of, cb));
         }
 
         #endregion
@@ -347,7 +246,7 @@ namespace Tangosol.Util
             /// <summary>
             /// Serialization format: Integer-decorated value.
             /// </summary>
-            FMT_IDO = 13,
+            FMT_IDO = BinaryFormats.IntegerDecoration,
 
             /// <summary>
             /// Serialization format: Decorated Binary value.
@@ -370,7 +269,7 @@ namespace Tangosol.Util
             /// Note: FMT_IDO cannot be combined with FMT_BIN_DECO.
             /// </p>
             /// </remarks>
-            FMT_BIN_DECO = 18,
+            FMT_BIN_DECO = BinaryFormats.Decorated,
 
             /// <summary>
             /// Serialization format: Extended Decorated Binary value.
@@ -393,12 +292,12 @@ namespace Tangosol.Util
             /// Note: FMT_IDO cannot be combined with FMT_BIN_EXT_DECO.
             /// </p>
             /// </remarks>
-            FMT_BIN_EXT_DECO = 19,
+            FMT_BIN_EXT_DECO = BinaryFormats.ExtendedDecorated,
 
             /// <summary>
             /// Serialization format: A default serializer is NOT used.
             /// </summary>
-            FMT_EXT = 21
+            FMT_EXT = BinaryFormats.External
         }
 
         #endregion

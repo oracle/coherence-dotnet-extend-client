@@ -163,6 +163,15 @@ jobs:
       run: |
         mvn --batch-mode -e -U -s .mvn/settings.xml "-Drevision=$env:COHERENCE_VERSION" clean package org.apache.maven.plugins:maven-dependency-plugin:3.9.0:build-classpath "-Dmdep.outputFile=target/fixture-classpath.txt"
 
+    - name: Compare standalone POF packages with Java on .NET 10 and 11
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-pof-package.py
+        } else {
+          python3 tests/scripts/test-pof-package.py
+        }
+
     - name: Trust the TLS fixture certificate on Windows
       if: runner.os == 'Windows'
       timeout-minutes: 1

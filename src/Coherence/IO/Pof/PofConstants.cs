@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
  */
 using System;
 using System.Globalization;
+
+using Oracle.Coherence.Pof.Wire;
 
 using Tangosol.Util;
 
@@ -23,9 +25,9 @@ namespace Tangosol.IO.Pof
         // POF intrinsic type constants. The hex value to the right is the packed
         // integer value of the constant.
         //
-        internal const int T_INT16                = - 1; // 0x40;
-        internal const int T_INT32                = - 2; // 0x41;
-        internal const int T_INT64                = - 3; // 0x42;
+        internal const int T_INT16                = PofTags.Int16; // 0x40;
+        internal const int T_INT32                = PofTags.Int32; // 0x41;
+        internal const int T_INT64                = PofTags.Int64; // 0x42;
         internal const int T_INT128               = - 4; // 0x43;
         internal const int T_FLOAT32              = - 5; // 0x44;
         internal const int T_FLOAT64              = - 6; // 0x45;
@@ -33,11 +35,11 @@ namespace Tangosol.IO.Pof
         internal const int T_DECIMAL32            = - 8; // 0x47;
         internal const int T_DECIMAL64            = - 9; // 0x48;
         internal const int T_DECIMAL128           = - 10; // 0x49;
-        internal const int T_BOOLEAN              = - 11; // 0x4A;
-        internal const int T_OCTET                = - 12; // 0x4B;
+        internal const int T_BOOLEAN              = PofTags.Boolean; // 0x4A;
+        internal const int T_OCTET                = PofTags.Octet; // 0x4B;
         internal const int T_OCTET_STRING         = - 13; // 0x4C;
         internal const int T_CHAR                 = - 14; // 0x4D;
-        internal const int T_CHAR_STRING          = - 15; // 0x4E;
+        internal const int T_CHAR_STRING          = PofTags.CharString; // 0x4E;
         internal const int T_DATE                 = - 16; // 0x4F;
         internal const int T_YEAR_MONTH_INTERVAL  = - 17; // 0x50;
         internal const int T_TIME                 = - 18; // 0x51;
@@ -60,16 +62,16 @@ namespace Tangosol.IO.Pof
         // POF compact "small" values. The hex value to the right is the packed
         // integer value of the value.
         //
-        internal const int V_BOOLEAN_FALSE      = - 33; // 0x60;
-        internal const int V_BOOLEAN_TRUE       = - 34; // 0x61;
-        internal const int V_STRING_ZERO_LENGTH = - 35; // 0x62;
+        internal const int V_BOOLEAN_FALSE      = PofTags.False; // 0x60;
+        internal const int V_BOOLEAN_TRUE       = PofTags.True; // 0x61;
+        internal const int V_STRING_ZERO_LENGTH = PofTags.EmptyString; // 0x62;
         internal const int V_COLLECTION_EMPTY   = - 36; // 0x63;
-        internal const int V_REFERENCE_NULL     = - 37; // 0x64;
+        internal const int V_REFERENCE_NULL     = PofTags.Null; // 0x64;
         internal const int V_FP_POS_INFINITY    = - 38; // 0x65;
         internal const int V_FP_NEG_INFINITY    = - 39; // 0x66;
         internal const int V_FP_NAN             = - 40; // 0x67;
-        internal const int V_INT_NEG_1          = - 41; // 0x68;
-        internal const int V_INT_0              = - 42; // 0x69;
+        internal const int V_INT_NEG_1          = PofTags.TinyZero + 1; // 0x68;
+        internal const int V_INT_0              = PofTags.TinyZero; // 0x69;
         internal const int V_INT_1              = - 43; // 0x6A;
         internal const int V_INT_2              = - 44; // 0x6B;
         internal const int V_INT_3              = - 45; // 0x6C;
@@ -91,7 +93,7 @@ namespace Tangosol.IO.Pof
         internal const int V_INT_19             = - 61; // 0x7C;
         internal const int V_INT_20             = - 62; // 0x7D;
         internal const int V_INT_21             = - 63; // 0x7E;
-        internal const int V_INT_22             = - 64; // 0x7F;
+        internal const int V_INT_22             = PofTags.TinyZero - 22; // 0x7F;
 
         //
         // POF constant indicating an unknown type. Not a type written to the
