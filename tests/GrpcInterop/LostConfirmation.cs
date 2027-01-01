@@ -207,7 +207,7 @@ internal static class LostConfirmation
                 throw new InvalidDataException("Concurrent reads did not share one replacement connection.");
             }
             await using var live = await cache.SubscribeAsync(cancellationToken: token);
-            await using var events = live.ReadAllAsync(token).GetAsyncEnumerator();
+            await using var events = live.ReadAllAsync().GetAsyncEnumerator(token);
             var marker = Guid.NewGuid().ToString();
             await cache.PutAsync(marker, "new", token);
             if (!await events.MoveNextAsync() || events.Current.Key != marker)

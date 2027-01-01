@@ -148,9 +148,10 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
         }
     }
 
+    // Cleanup must finish even when session shutdown has already cancelled a pending add.
     internal async Task RemoveAsync(EventBuffer buffer)
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
+        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
             if (_listener?.RemoveLast(buffer) == true)
@@ -166,7 +167,7 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
 
     internal async Task CloseAsync()
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
+        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
             _closed = true;
@@ -182,7 +183,7 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
     {
         if (_registration != null)
         {
-            _listener!.Stop();
+            _listener?.Stop();
             _listener = null;
             var registration = _registration;
             _registration = null;
