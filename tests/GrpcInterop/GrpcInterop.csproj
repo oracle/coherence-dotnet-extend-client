@@ -9,6 +9,7 @@
     <AssemblyOriginatorKeyFile>../../keys/Coherence-AssemblyKey.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/QueryScan.cs" Link="QueryScan.cs" />
     <ProjectReference Include="../../src/Coherence.Client.Extend/Coherence.Client.Extend.csproj" />
     <ProjectReference Include="../../src/Coherence.Client.Grpc/Coherence.Client.Grpc.csproj" />
     <Compile Include="$(GeneratedModels)/Models.g.cs" />

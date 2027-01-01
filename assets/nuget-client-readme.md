@@ -98,6 +98,41 @@ Both providers support three explicit cluster-wide operations. Use them only whe
 
 Destroy requires a live cache binding and never reconnects to find another one. Extend addresses destruction by name on the current CacheService connection. Callers must prevent other sessions from destroying and recreating that name concurrently. A confirmed destroy sets `IsDestroyed` to true. A lost confirmation after dispatch raises `UncertainMutationException` for all three methods. Reconcile the outcome before retrying. After an uncertain destroy, the handle refuses further operations even if no destruction event has arrived.
 
+## Queries, aggregations and indexes
+
+Filters in `Oracle.Coherence.Client.Query` are reusable across Extend and gRPC. The server evaluates them for both entry queries and one-shot aggregations. Import `Oracle.Coherence.Client.Processing` for `Aggregations.Count()` and `Aggregations.LongSum()`. Count includes stored nulls. LongSum returns a nullable 64-bit integer.
+
+```csharp
+using Oracle.Coherence.Client.Query;
+using Oracle.Coherence.Client.Processing;
+
+var amounts = await session.GetCacheAsync<string, long>("amounts");
+var value = Extractors.Identity<long>();
+var range = value.AtLeast(100).And(value.LessThan(500));
+int count = await amounts.AggregateAsync(Aggregations.Count(), range);
+long? total = await amounts.AggregateAsync(Aggregations.LongSum(), range);
+var orders = await amounts.QueryOrderedAsync(range, 1000,
+    (left, right) => right.Value.CompareTo(left.Value));
+```
+
+`QueryAsync(filter, maxResults)` requests at most one extra matching entry with a Java `LimitFilter`. It throws `InvalidOperationException` if more than `maxResults` match, so the caller never mistakes a truncated query for a complete one. `QueryOrderedAsync` checks the same limit before sorting the complete result locally. Comparisons supplied by the application run in .NET. Counts, sums and queries are separate requests and can see intervening changes.
+
+To filter by a Java property, use a single server-side name such as `Extractors.Property<Address, string>("city")`. Call `AddIndexAsync(extractor, ordered: true)` to request an index in natural order. Indexes affect the whole cache. Only the owner should call `RemoveIndexAsync(extractor)`. A lost reply after dispatch raises `UncertainMutationException`. The client never replays index changes.
+
+### Scanning a large cache
+
+```csharp
+await foreach (var page in amounts.ScanPagesAsync(pageSize: 128, cancellationToken: ct))
+{
+    foreach (var entry in page)
+    {
+        Console.WriteLine($"{entry.Key} = {entry.Value}");
+    }
+}
+```
+
+A scan visits all mappings in server order using an opaque continuation cookie. Public pages contain at most `pageSize` entries. The proxy independently decides how many entries to send per transfer. A transfer above `maxTransferRows` (default 65,536) fails the enumeration. Both bounds count rows, so choose them with value size in mind. Scans have no snapshot or ordering guarantee across concurrent changes. Cancellation, release and connection failure stop the scan. A fresh enumeration starts from the beginning.
+
 ## Continuous aggregation
 
 Import `Oracle.Coherence.Client.Processing` to register a count or a 64-bit sum of numeric values on a typed cache. Use the following pattern when the application owns the registration.

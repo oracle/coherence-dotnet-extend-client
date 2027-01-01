@@ -32,6 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/QueryScan.cs" Link="QueryScan.cs" />
     <ProjectReference Include="..\..\src\Coherence.SessionStore\Coherence.SessionStore.csproj" />
     <ProjectReference Include="..\..\src\Coherence\Coherence.csproj" />
     <ProjectReference Include="..\..\src\Coherence.Client.Extend\Coherence.Client.Extend.csproj" />

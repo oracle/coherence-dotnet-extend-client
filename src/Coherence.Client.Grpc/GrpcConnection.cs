@@ -219,7 +219,8 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 NamedCacheRequestType.IsReady =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
                     result.Message is { } ready && ready.Is(BoolValue.Descriptor),
-                NamedCacheRequestType.Put or NamedCacheRequestType.Remove or NamedCacheRequestType.ContinuousAggregation =>
+                NamedCacheRequestType.Put or NamedCacheRequestType.Remove or
+                    NamedCacheRequestType.Aggregate or NamedCacheRequestType.ContinuousAggregation =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
                     result.Message is { } previous && previous.Is(BytesValue.Descriptor),
                 _ => result.CacheId == request.CacheId

@@ -162,7 +162,7 @@ internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
     }
 }
 
-internal sealed class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
+internal sealed partial class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
     : ICacheTransport
 {
     private GrpcSession.Binding _binding = first;
