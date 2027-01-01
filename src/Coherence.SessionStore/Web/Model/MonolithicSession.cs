@@ -141,9 +141,19 @@ public class MonolithicSession
                 if (data is not null)
                 {
                     m_attrStore.Clear();
-                    foreach (DictionaryEntry entry in data)
+                    // Local caches retain the generic dictionary written by CommitAsync.
+                    // A POF map received over Extend enumerates DictionaryEntry instead.
+                    foreach (object item in data)
                     {
-                        m_attrStore[(string)entry.Key] = (byte[])entry.Value;
+                        if (item is KeyValuePair<string, byte[]> attribute)
+                        {
+                            m_attrStore[attribute.Key] = attribute.Value;
+                        }
+                        else
+                        {
+                            var entry = (DictionaryEntry)item;
+                            m_attrStore[(string)entry.Key] = (byte[])entry.Value;
+                        }
                     }
                 }
                 else if (!IsNewSessionKey)

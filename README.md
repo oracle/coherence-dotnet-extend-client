@@ -376,7 +376,9 @@ dotnet build --configuration Release
 python3 tests/scripts/test-classic-packages.py
 ```
 
-The check compares both classic packages with the baseline using .NET SDK package validation. On each target framework it builds a fresh [consumer](tests/ClassicConsumer) from local NuGet packages and runs the baseline consumer before the upgrade, after replacing the two client assemblies and after restoring the originals. It checks the loaded assembly identities, XML configuration, embedded resources and a custom POF round trip using a local cache. No server is required.
+The check compares both classic packages with the baseline using .NET SDK package validation. It restores [applications](tests/ClassicConsumer) with just `Coherence` or just `Coherence.SessionStore` as a direct dependency. It runs each baseline executable before the upgrade, after replacing the product assemblies and after restoring the originals. It checks assembly identities, XML configuration, embedded resources, custom POF and ASP.NET service registration using local caches. No server is required.
+
+The [gRPC and Extend fixture](tests/GrpcFixture/README.md#packaged-applications) also restores single-provider and dual-provider applications from a temporary feed. It exercises the packages against the active YY.MM line and mainline on both runtimes.
 
 The following commands run the [standalone POF consumer](tests/PofConsumer) from the repository root after a Release build. Use the same Java 21 and Maven setup as the integration fixture. No proxy needs to be running.
 

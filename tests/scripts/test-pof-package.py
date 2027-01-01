@@ -11,8 +11,9 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
+from nuget_feed import FRAMEWORKS, check_package
+
 ROOT = Path(__file__).resolve().parents[2]
-FRAMEWORKS = ("net10.0", "net11.0")
 
 
 def run(*args):
@@ -52,17 +53,7 @@ def main():
         work = Path(temp).resolve()
         feed = work / "feed"
         run("dotnet", "pack", "src/Coherence.Pof", "-c", "Release", "--no-build", "-m:1", "-o", feed)
-        package, = feed.glob("Coherence.Pof.*.nupkg")
-        version = package.stem.removeprefix("Coherence.Pof.")
-        with ZipFile(package) as binaries, ZipFile(package.with_suffix(".snupkg")) as symbols:
-            expected = {f"lib/{tfm}/Coherence.Pof.dll" for tfm in FRAMEWORKS}
-            if {path for path in binaries.namelist() if path.endswith(".dll")} != expected:
-                raise RuntimeError("Unexpected assemblies in the standalone POF package")
-            binaries.getinfo("README.md")
-            for tfm in FRAMEWORKS:
-                base = f"lib/{tfm}/Coherence.Pof"
-                binaries.getinfo(base + ".xml")
-                symbols.getinfo(base + ".pdb")
+        version = check_package(feed, "Coherence.Pof")
 
         app = work / "consumer"
         shutil.copytree(ROOT / "tests/PofConsumer", app, ignore=shutil.ignore_patterns("bin", "obj"))

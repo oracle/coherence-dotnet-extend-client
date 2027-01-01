@@ -2,8 +2,6 @@
   <Import Project="../Client.props" />
   <PropertyGroup>
     <Description>Standalone Oracle Coherence POF serialization for scalars, evolvable models and binary envelopes.</Description>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
   <ItemGroup>
     <None Remove="../../assets/nuget-client-readme.md" />

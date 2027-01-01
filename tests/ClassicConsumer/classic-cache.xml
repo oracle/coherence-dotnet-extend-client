@@ -4,6 +4,10 @@
       <cache-name>orders</cache-name>
       <scheme-name>local</scheme-name>
     </cache-mapping>
+    <cache-mapping>
+      <cache-name>aspnet-session-storage</cache-name>
+      <scheme-name>local</scheme-name>
+    </cache-mapping>
   </caching-scheme-mapping>
   <caching-schemes>
     <local-scheme>
