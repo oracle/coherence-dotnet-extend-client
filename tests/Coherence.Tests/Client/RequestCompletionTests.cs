@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 
 using NUnit.Framework;
 using Tangosol.Net;
+using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
 using Tangosol.Net.Messaging.Impl;
 using Tangosol.Net.Messaging.Impl.NamedCache;
@@ -143,6 +144,71 @@ public class RequestCompletionTests
         Assert.IsTrue(pending.All(status => channel.GetRequest(status.Request.Id) == null));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void HandoffIsPublishedBeforePendingRequestsAreCancelled(bool closeConnection)
+    {
+        var connection = new TestConnection { IsOpen = true, ConnectionManager = new TcpInitiator() };
+        var channel = new TestChannel(connection);
+        connection.Add(channel);
+        var request = channel.Begin();
+        Assert.IsNull(channel.Closing);
+        bool closed = closeConnection
+            ? connection.CloseInternal(false, null, 0)
+            : channel.CloseInternal(false, null, 0);
+        Assert.IsTrue(closed);
+        Assert.IsTrue(request.IsClosed);
+        Assert.IsTrue(channel.ObservedPendingClose);
+        Assert.IsTrue(channel.Closing.IsCompletedSuccessfully);
+        if (closeConnection)
+        {
+            Assert.AreSame(connection.Closing, channel.Closing);
+        }
+    }
+
+    private sealed class TestConnection : Connection
+    {
+        public void Add(Channel channel) => RegisterChannel(channel);
+    }
+
+    [TestCase(ConnectionEventType.Closed)]
+    [TestCase(ConnectionEventType.Error)]
+    public void DelayedDisconnectOnlyReleasesItsOwnConnection(ConnectionEventType eventType)
+    {
+        var service = new TestCacheService();
+        var old = new TestChannel();
+        var current = new TestChannel();
+        service.Install(current);
+        service.NotifyDisconnect(old, eventType);
+        Assert.AreSame(current, service.Channel);
+        Assert.AreEqual(1, service.CacheNames.Count);
+        service.NotifyDisconnect(current, eventType);
+        Assert.IsNull(service.Channel);
+        Assert.AreEqual(0, service.CacheNames.Count);
+    }
+
+    private sealed class TestCacheService : RemoteCacheService
+    {
+        public void Install(IChannel channel)
+        {
+            Channel = channel;
+            StoreRemoteNamedCache.PutCache(new RemoteNamedCache { CacheName = "replacement" });
+        }
+
+        public void NotifyDisconnect(IChannel channel, ConnectionEventType eventType)
+        {
+            var args = new ConnectionEventArgs(channel.Connection, eventType);
+            if (eventType == ConnectionEventType.Error)
+            {
+                OnConnectionError(this, args);
+            }
+            else
+            {
+                OnConnectionClosed(this, args);
+            }
+        }
+    }
+
     [Test]
     public void FailedPostUnregisters()
     {
@@ -159,9 +225,12 @@ public class RequestCompletionTests
         public int Completions => _completions;
         public bool FailPost { get; init; }
 
-        public TestChannel()
+        public bool ObservedPendingClose { get; private set; }
+
+        public TestChannel(Connection connection = null)
         {
-            Connection = new Connection { ConnectionManager = new TcpInitiator() };
+            Id = 1;
+            Connection = connection ?? new Connection { ConnectionManager = new TcpInitiator() };
             IsOpen = true;
         }
 
@@ -169,6 +238,7 @@ public class RequestCompletionTests
 
         public override void OnRequestCompleted(IStatus status)
         {
+            ObservedPendingClose = IsOpen && Closing is { IsCompleted: false };
             base.OnRequestCompleted(status);
             Interlocked.Increment(ref _completions);
         }
