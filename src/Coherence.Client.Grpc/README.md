@@ -66,11 +66,17 @@ Specifying TLS options with an HTTP address fails before connecting.
 | Clear and truncate | NamedCache clear, truncate from v6 | CacheService v1 clear and truncate |
 | Explicit destruction | CacheService by name on the active connection | CacheService v1 by cache ID |
 | Readiness and peer destruction | NamedCache v11 readiness and inferred closure | CacheService v1 readiness and explicit destroy event |
+| Bounded entry queries | NamedCache query with a limit filter | QueryEntries with a limit filter |
+| Unfiltered scans | NamedCache query with a partition cookie | PageOfEntries with a partition cookie |
+| Add and remove indexes | NamedCache IndexRequest | CacheService Index |
+| One-shot count and long sum | AggregateFilterRequest | CacheService Aggregate |
 | Continuous count and long sum | NamedCache v13 | CacheService v2 |
 | Tracing | Negotiated in Phase 2A | Outside this proof |
 | Endpoint selection | Cache XML and discovery | Direct HTTP/2 address |
 
 Use `RegisterContinuousAggregationAsync` with `ContinuousAggregations.Count()` or `ContinuousAggregations.LongSum()` from `Oracle.Coherence.Client.Processing`. A v1 connection rejects these calls locally. Storage members also need to support the definition. Equal definitions on the same cache share one registration across providers. Dispose a handle to stop using it locally. Only the owner should call `RemoveAsync` to remove it for everyone.
+
+Use the shared `Oracle.Coherence.Client.Query` extensions for bounded queries, scans and indexes. `QueryOrderedAsync` sorts the complete bounded result in .NET. `ScanPagesAsync` uses one cache ID on one stream and checks the row limit before exposing each transfer. A disconnect stops the enumeration. Import `Oracle.Coherence.Client.Processing` to call `AggregateAsync(Aggregations.Count(), filter)` or `AggregateAsync(Aggregations.LongSum(), filter)` without a maintained registration.
 
 ## Scope of the proof
 
