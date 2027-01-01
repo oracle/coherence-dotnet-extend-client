@@ -29,6 +29,9 @@ internal static class CacheQueries
 
     private static IFilter Compare(IValueExtractor extractor, Relation relation, object? value) => relation switch
     {
+        // Some CE releases dereference a null comparison operand when formatting query statistics.
+        Relation.Equal when value is null => new IsNullFilter(extractor),
+        Relation.NotEqual when value is null => new IsNotNullFilter(extractor),
         Relation.Equal => new EqualsFilter(extractor, value),
         Relation.NotEqual => new NotEqualsFilter(extractor, value),
         Relation.Greater => new GreaterFilter(extractor, (IComparable)value!),

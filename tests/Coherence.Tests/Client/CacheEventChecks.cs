@@ -92,6 +92,7 @@ internal static class CacheEventChecks
         Console.WriteLine("Verified typed entry events, expiry, overflow, release, truncate and destroy.");
         await VerifyNearCacheAsync(observer, writer, token);
         await VerifySelectionAsync(observer, writer);
+        await VerifyNullViewsAsync(observer, writer);
         await VerifyViewsAsync(observer, writer);
     }
 
@@ -203,6 +204,34 @@ internal static class CacheEventChecks
         await peer.TruncateAsync(token);
         await ExpectGapAsync(reader.MoveNextAsync().AsTask(), "truncated", token);
         Console.WriteLine("Verified local key selection, filter transitions and listener gaps.");
+    }
+
+    private static async Task VerifyNullViewsAsync(ICoherenceSession observer, ICoherenceSession writer)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        string name = $"dist-watch-null-{Guid.NewGuid():N}";
+        await using var cache = await observer.GetCacheAsync<int, long?>(name, token);
+        await using var peer = await writer.GetCacheAsync<int, long?>(name, token);
+        var value = Extractors.Identity<long?>();
+        await peer.PutAsync(1, null, token);
+        await using var nulls = cache.WatchQueryAsync(value.EqualTo(null), 1,
+            cancellationToken: token).GetAsyncEnumerator();
+        await using var nonNulls = cache.WatchQueryAsync(value.NotEqualTo(null), 1,
+            cancellationToken: token).GetAsyncEnumerator();
+        if (!await nulls.MoveNextAsync() || nulls.Current.Single() is not { Key: 1, Value: null } ||
+            !await nonNulls.MoveNextAsync() || nonNulls.Current.Count != 0)
+        {
+            throw new InvalidDataException("A mapped null appeared in the wrong initial view.");
+        }
+        await peer.PutAsync(1, 0L, token);
+        if (!await nulls.MoveNextAsync() || nulls.Current.Count != 0 ||
+            !await nonNulls.MoveNextAsync() || nonNulls.Current.Single() is not { Key: 1, Value: 0L })
+        {
+            throw new InvalidDataException("Replacing a mapped null with zero did not update both views.");
+        }
+        await peer.ClearAsync(token);
+        Console.WriteLine("Verified IS NULL and IS NOT NULL views across a null-to-zero update.");
     }
 
     private static async Task VerifyNearCacheAsync(ICoherenceSession observer, ICoherenceSession writer,
