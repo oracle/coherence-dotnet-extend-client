@@ -29,24 +29,31 @@ namespace Tangosol.Data
         [Test]
         public virtual void TestLoadBalancer()
         {
-            // test that the two remote services connect to a different
-            // proxy service
-            var service1 = (ICacheService)CacheFactory
-                    .GetService("ExtendTcpCacheService");
-            var service2 = (ICacheService)CacheFactory
-                    .GetService("ExtendTcpCacheService2");
-            INamedCache cache1 = service1.EnsureCache("local-test");
-            INamedCache cache2 = service2.EnsureCache("local-test");
+            try
+            {
+                // Establish a live client with a verified member-local mapping
+                // before asking the load balancer to place the next connection.
+                var service1 = (ICacheService)CacheFactory.GetService("ExtendTcpCacheService");
+                using INamedCache cache1 = service1.EnsureCache("local-test");
+                string key = Guid.NewGuid().ToString();
+                try
+                {
+                    cache1[key] = "value";
+                    Assert.AreEqual("value", cache1[key]);
 
-            cache1.Clear();
-            cache2.Clear();
-            Object key = "key";
-            cache1[key] = "value";
-
-            Assert.IsFalse(cache2.Contains(key),
-                    "connected to the same proxy service");
-
-            CacheFactory.Shutdown();
+                    var service2 = (ICacheService)CacheFactory.GetService("ExtendTcpCacheService2");
+                    using INamedCache cache2 = service2.EnsureCache("local-test");
+                    Assert.IsFalse(cache2.Contains(key), "connected to the same proxy service");
+                }
+                finally
+                {
+                    cache1.Remove(key);
+                }
+            }
+            finally
+            {
+                CacheFactory.Shutdown();
+            }
         }
     }
 }

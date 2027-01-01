@@ -136,13 +136,15 @@ jobs:
           python3 tests/scripts/start-coherence-fixture.py
         }
 
+    # Both test assemblies share the same two proxies. Keep other clients off
+    # the cluster while the POF load-balancer test measures connection routing.
     - name: Run .NET 10 tests
       id: net10
-      run: dotnet test --framework net10.0 --filter 'FullyQualifiedName!~Tangosol.Web' --configuration Release --no-build --logger 'trx;LogFileName=net10.0.trx'
+      run: dotnet test -m:1 --framework net10.0 --filter 'FullyQualifiedName!~Tangosol.Web' --configuration Release --no-build --logger 'trx;LogFileName=net10.0.trx'
 
     - name: Run .NET 11 tests
       if: ${{ !cancelled() && (steps.net10.outcome == 'success' || steps.net10.outcome == 'failure') }}
-      run: dotnet test --framework net11.0 --filter 'FullyQualifiedName!~Tangosol.Web' --configuration Release --no-build --logger 'trx;LogFileName=net11.0.trx'
+      run: dotnet test -m:1 --framework net11.0 --filter 'FullyQualifiedName!~Tangosol.Web' --configuration Release --no-build --logger 'trx;LogFileName=net11.0.trx'
 
     # Capture server log for diagnosing failures
     - name: Capture test logs and reports
