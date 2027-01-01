@@ -23,8 +23,8 @@ internal sealed class GrpcConnection : IAsyncDisposable
     private readonly Dictionary<long, Pending> _pending = new();
     private readonly Channel<long> _outgoing = Channel.CreateUnbounded<long>(new() { SingleReader = true });
     private readonly TimeSpan _timeout;
-    private readonly Task _reader;
-    private readonly Task _writer;
+    private Task _reader = Task.CompletedTask;
+    private Task _writer = Task.CompletedTask;
     private Task _heartbeats = Task.CompletedTask;
     private Exception? _failure;
     private long _nextId;
@@ -60,10 +60,10 @@ internal sealed class GrpcConnection : IAsyncDisposable
             Dispatched && mutation != null ? new UncertainMutationException(mutation, cause) : cause;
     }
 
-    private GrpcConnection(Uri endpoint, TimeSpan timeout, Action<SslClientAuthenticationOptions>? configureTls)
+    private GrpcConnection(GrpcChannel channel, TimeSpan timeout)
     {
         _timeout = timeout;
-        _channel = CreateChannel(endpoint, configureTls);
+        _channel = channel;
         try
         {
             _call = new ProxyService.ProxyServiceClient(_channel).subChannel(cancellationToken: _stop.Token);
@@ -74,8 +74,6 @@ internal sealed class GrpcConnection : IAsyncDisposable
             _stop.Dispose();
             throw;
         }
-        _reader = ReadAsync();
-        _writer = WriteAsync();
     }
 
     private static GrpcChannel CreateChannel(Uri endpoint, Action<SslClientAuthenticationOptions>? configureTls)
@@ -160,10 +158,22 @@ internal sealed class GrpcConnection : IAsyncDisposable
         TimeSpan timeout, CancellationToken token, Action<SslClientAuthenticationOptions>? configureTls = null)
     {
         token.ThrowIfCancellationRequested();
-        var connection = new GrpcConnection(endpoint, timeout, configureTls);
+        return await ConnectAsync(CreateChannel(endpoint, configureTls), init, timeout, token).ConfigureAwait(false);
+    }
+
+    /// <summary>Take ownership of a channel and negotiate one CacheService stream.</summary>
+    internal static async Task<GrpcConnection> ConnectAsync(GrpcChannel channel, InitRequest init,
+        TimeSpan timeout, CancellationToken token)
+    {
+        var connection = new GrpcConnection(channel, timeout);
         try
         {
-            var response = await connection.SendAsync(new ProxyRequest { Init = init }, null, token).ConfigureAwait(false);
+            // MoveNext can report an HTTP or TLS rejection synchronously. Register
+            // Init first so Stop delivers that RPC status to the connecting caller.
+            var initializing = connection.SendAsync(new ProxyRequest { Init = init }, null, token);
+            connection._reader = connection.ReadAsync();
+            connection._writer = connection.WriteAsync();
+            var response = await initializing.ConfigureAwait(false);
             var info = response.Init ?? throw new InvalidDataException("Missing CacheService initialization response.");
             if (info.ProtocolVersion < init.SupportedProtocolVersion || info.ProtocolVersion > init.ProtocolVersion)
             {

@@ -43,6 +43,7 @@ catch (ArgumentException e) when (e.ParamName == "endpoint")
 var path = "tests/GrpcInterop/extend.xml";
 var init = GrpcProvider.CreateInit("", TimeSpan.FromSeconds(1));
 var timeout = TimeSpan.FromSeconds(10);
+await ImmediateRejection.VerifyAsync(endpoint, init, timeout);
 await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, timeout, default))
 {
     var info = connection.Negotiated;

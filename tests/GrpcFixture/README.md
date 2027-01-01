@@ -10,6 +10,7 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 
 ## What the test exercises
 
+* Return an immediate HTTP 401 from an in-process handler. Verify that connection startup preserves the gRPC authentication status even if the response arrives before the first write.
 * Negotiate `CacheService` version 2, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
 * Verify continuous count and sum with both providers. Negotiate a separate version 1 stream and check that it rejects continuous aggregation locally while readiness still works.
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
