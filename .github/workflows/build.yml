@@ -70,6 +70,9 @@ jobs:
         dotnet restore
         dotnet build --configuration Release --no-restore
 
+    - name: Generate and check the typed client API reference for .NET 10 and 11
+      run: dotnet run --project tools/client-api --configuration Release
+
     - name: Check classic package API and binary compatibility
       shell: pwsh
       run: |

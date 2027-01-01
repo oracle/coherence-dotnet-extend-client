@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/GrpcFixture"
 MODELS = ROOT / "tests/PortableTypes"
 CLIENT = ROOT / "tests/GrpcInterop"
+MIGRATION = ROOT / "samples/OrderMigration"
 
 
 def run(*args):
@@ -86,6 +87,8 @@ def exercise(cp, out, tls, consumers):
             if tls:
                 run("dotnet", app, "tls", out)
             else:
+                run("dotnet", MIGRATION / "bin/Release" / tfm / "OrderMigration.dll",
+                    CLIENT / "extend.xml", "http://127.0.0.1:18846")
                 result = out / f"{tfm}.pof"
                 run("dotnet", app, out / "java.pof", result)
                 run("java", "-cp", cp, "sample.Interop", "verify", result)
@@ -118,6 +121,7 @@ def main():
             out.mkdir()
             cp = prepare(version, out)
             if index == 0:
+                run("dotnet", "build", MIGRATION, "-c", "Release", "-m:1")
                 build_consumers(consumers, out / "Standalone.g.cs")
             exercise(cp, out, tls=False, consumers=consumers)
             exercise(cp, out, tls=True, consumers=consumers)
