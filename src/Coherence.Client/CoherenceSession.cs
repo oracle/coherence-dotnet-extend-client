@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using Oracle.Coherence.Client.Processing;
+using Oracle.Coherence.Client.Query;
 
 namespace Oracle.Coherence.Client;
 
@@ -219,8 +220,10 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     }
 
     private sealed class NamedCache<TKey, TValue>(CoherenceSession session, string name, ICacheTransport cache)
-        : CacheHandle(session, name, cache), INamedCache<TKey, TValue> where TKey : notnull
+        : CacheHandle(session, name, cache), INamedCache<TKey, TValue>, IQueryTarget where TKey : notnull
     {
+        IQueryTransport? IQueryTarget.QueryTransport => ActiveCache as IQueryTransport;
+
         public async Task<IContinuousAggregator<TResult>> RegisterContinuousAggregationAsync<TResult>(
             ContinuousAggregation<TResult> definition, CancellationToken cancellationToken = default)
         {

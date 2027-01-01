@@ -13,6 +13,7 @@ using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Grpc;
 using Oracle.Coherence.Client.Grpc.Protocol;
 using Oracle.Coherence.Client.Processing;
+using Oracle.Coherence.Client.Query;
 using Tangosol.IO;
 using Tangosol.IO.Pof;
 using Tangosol.Net;
@@ -179,6 +180,7 @@ try
             await CheckConditionalAsync(extend, grpc);
             await CheckConditionalAsync(grpc, extend);
             await CheckAggregationAsync(grpc, extend);
+            await CacheQueryInterop.VerifyAsync(extend, grpc);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
             Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
@@ -382,6 +384,9 @@ static async Task RoundTripParcel(ICoherenceSession extend, ICoherenceSession gr
         var sameKey = new Model.Asset { Name = key.Name, Number = key.Number };
         foreach (var cache in new[] { first, second })
         {
+            var row = (await cache.QueryAsync(Filters.Always<Model.Parcel>(), 1)).Single();
+            Check(row.Key.Number == key.Number && row.Key.Name == key.Name && row.Value.Name == "updated",
+                "A query lost the composite key or generated model");
             var batch = await cache.GetAllAsync(new[] { key, sameKey });
             Check(ReferenceEquals(key, batch.Keys.Single()) && batch[key].Name == "updated",
                 "Lost the original composite key or portable value");

@@ -19,7 +19,7 @@ using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRe
 
 namespace Oracle.Coherence.Client.Extend;
 
-internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
+internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
     : ICacheTransport
 {
     private readonly Lock _gate = new();
