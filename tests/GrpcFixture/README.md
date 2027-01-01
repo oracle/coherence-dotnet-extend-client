@@ -38,6 +38,7 @@ The [stock update example](../ProviderConsumer/Stock.cs) compiles against the sh
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
 * Watch an ordered server-filtered query in each direction. Check initial membership, entry, reordering, departure and deletion, then verify that truncation terminates the view and a fresh enumeration rebuilds it.
 * Subscribe to full entry events in each direction. Check stored nulls, old/new values, expiry, isolated overflow, listener release, truncate and destroy. Verify key selection and old/new filter membership through updates and removal, including overflow from excluded events. On a broken mutual TLS stream, require explicit resubscription after reconnect.
+* Prime a single key twice in each direction. Check stored null and missing-key observations, sibling isolation, bounded overflow and full old and new values. Verify that a temporary gRPC priming connection also uses mutual TLS.
 * Send bulk writes in each direction. Check concurrent bulk replies with missing, repeated, composite and null-valued keys, server expiry and a lost bulk write acknowledgement.
 * Race conditional writers across providers, distinguish a stored null from an absent key and cancel a conditional insertion after the server applies it.
 * Read and update an instrumented Java `@PortableType` using a composite key. Java verifies the changes and the preservation of unknown fields, an intermediate type and a nested record.

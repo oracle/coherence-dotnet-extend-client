@@ -91,6 +91,7 @@ internal static class CacheEventChecks
         await peer.ReleaseAsync(token);
         Console.WriteLine("Verified typed entry events, expiry, overflow, release, truncate and destroy.");
         await VerifyNearCacheAsync(observer, writer, token);
+        await VerifyPrimingAsync(observer, writer);
         await VerifySelectionAsync(observer, writer);
         await VerifyNullViewsAsync(observer, writer);
         await VerifyViewsAsync(observer, writer);
@@ -138,6 +139,64 @@ internal static class CacheEventChecks
         }
         await peer.ClearAsync(token);
         Console.WriteLine("Verified ordered query views, filter changes, truncate and fresh rebuild.");
+    }
+
+    private static async Task VerifyPrimingAsync(ICoherenceSession observer, ICoherenceSession writer)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = limit.Token;
+        string name = $"dist-prime-{Guid.NewGuid():N}";
+        await using var cache = await observer.GetCacheAsync<string, string?>(name, token);
+        await using var peer = await writer.GetCacheAsync<string, string?>(name, token);
+        const string key = "selected";
+        await peer.PutAsync(key, "first", token);
+        await peer.PutAsync("mapped-null", null, token);
+        await using var sibling = await cache.SubscribeAsync(8, token);
+        await using var first = await cache.SubscribePrimedKeyAsync(key, 8, token);
+        await using var second = await cache.SubscribePrimedKeyAsync(key, 8, token);
+        await using var missing = await cache.SubscribePrimedKeyAsync("missing", 1, token);
+        await using var mapped = await cache.SubscribePrimedKeyAsync("mapped-null", 8, token);
+        if (first.Initial != new CacheValue<string?>(true, "first") ||
+            second.Initial != first.Initial || missing.Initial != null ||
+            mapped.Initial != new CacheValue<string?>(true, null))
+        {
+            throw new InvalidDataException("Unexpected initial value or presence on a priming key registration.");
+        }
+        await using var all = sibling.ReadAllAsync(token).GetAsyncEnumerator();
+        await using var one = first.ReadAllAsync(token).GetAsyncEnumerator();
+        await using var two = second.ReadAllAsync(token).GetAsyncEnumerator();
+        await peer.PutAsync("other", "excluded", token);
+        await peer.PutAsync(key, "second", token);
+        var change = new CacheEvent<string, string?>(CacheEventKind.Updated, key,
+            new(true, "first"), new(true, "second"), false, false);
+        if (!await all.MoveNextAsync() || all.Current.Key != "other" ||
+            !await all.MoveNextAsync() || all.Current != change ||
+            !await one.MoveNextAsync() || one.Current != change ||
+            !await two.MoveNextAsync() || two.Current != change)
+        {
+            throw new InvalidDataException("Priming leaked to siblings or lost a full update.");
+        }
+
+        await ExpectGapAsync(missing.Completion, "overflow", token);
+        await first.DisposeAsync();
+        await peer.RemoveAsync(key, token);
+        var removal = new CacheEvent<string, string?>(CacheEventKind.Deleted, key,
+            new(true, "second"), default, false, false);
+        if (!await all.MoveNextAsync() || all.Current != removal ||
+            !await two.MoveNextAsync() || two.Current != removal)
+        {
+            throw new InvalidDataException("Removing a primed key subscriber disturbed a sibling.");
+        }
+        await peer.PutAsync("mapped-null", "now", token);
+        await using var fromNull = mapped.ReadAllAsync(token).GetAsyncEnumerator();
+        if (!await fromNull.MoveNextAsync() || fromNull.Current.OldValue != new CacheValue<string?>(true, null)
+            || fromNull.Current.NewValue != new CacheValue<string?>(true, "now"))
+        {
+            throw new InvalidDataException("A change following a primed stored null lost presence.");
+        }
+        await peer.TruncateAsync(token);
+        await ExpectGapAsync(second.Completion, "truncated", token);
+        Console.WriteLine("Verified key priming, mapped null, unknown presence, full updates and sibling listeners.");
     }
 
     private static async Task VerifySelectionAsync(ICoherenceSession observer, ICoherenceSession writer)

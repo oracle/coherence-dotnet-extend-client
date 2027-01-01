@@ -80,7 +80,7 @@ internal sealed class CacheListener(CancellationToken shutdown)
 }
 
 // Serialize changes to registration ownership, never data operations or event delivery.
-internal sealed class CacheSubscriptions(ICacheTransport transport, CancellationToken shutdown)
+internal sealed partial class CacheSubscriptions(ICacheTransport transport, CancellationToken shutdown)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private CacheListener? _listener;
@@ -89,6 +89,12 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
 
     internal async Task<CacheSubscription<TKey, TValue>> SubscribeAsync<TKey, TValue>(
         int capacity, CancellationToken token) where TKey : notnull
+    {
+        var (buffer, _) = await OpenAsync(capacity, token).ConfigureAwait(false);
+        return new(this, buffer);
+    }
+
+    private async Task<(EventBuffer, IAsyncDisposable)> OpenAsync(int capacity, CancellationToken token)
     {
         if (transport is not ICacheEventTransport provider)
         {
@@ -99,8 +105,7 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
         var adding = AddAsync(buffer, provider, token);
         try
         {
-            await adding.WaitAsync(token).ConfigureAwait(false);
-            return new(this, buffer);
+            return (buffer, await adding.WaitAsync(token).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -120,7 +125,7 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
         }
     }
 
-    private async Task AddAsync(EventBuffer buffer, ICacheEventTransport provider, CancellationToken token)
+    private async Task<IAsyncDisposable> AddAsync(EventBuffer buffer, ICacheEventTransport provider, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -129,7 +134,7 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
             shutdown.ThrowIfCancellationRequested();
             if (_listener?.TryAdd(buffer) == true)
             {
-                return;
+                return _registration!;
             }
             // Any prior generation has stopped. Retire it before registering
             // again, including after a truncate on an otherwise live channel.
@@ -141,6 +146,7 @@ internal sealed class CacheSubscriptions(ICacheTransport transport, Cancellation
             using var opening = CancellationTokenSource.CreateLinkedTokenSource(token, shutdown);
             _registration = await provider.ListenAsync(listener, opening.Token).ConfigureAwait(false);
             _listener = listener;
+            return _registration;
         }
         finally
         {

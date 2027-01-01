@@ -19,10 +19,10 @@ internal sealed partial class GrpcCache : ICacheEventTransport
         var binding = await BindAsync(token).ConfigureAwait(false);
         var filter = Control(CacheControls.Always());
         token.ThrowIfCancellationRequested();
-        return await binding.Connection.AddListenerAsync(binding.Id, listener, filter, Decode).ConfigureAwait(false);
+        return await binding.Connection.AddListenerAsync(binding.Id, listener, filter, this).ConfigureAwait(false);
     }
 
-    private object? Decode(object? raw) => raw is ByteString { IsEmpty: false } bytes
+    internal object? Decode(object? raw) => raw is ByteString { IsEmpty: false } bytes
         ? Decode(bytes) : null;
 }
 
@@ -30,12 +30,18 @@ internal sealed partial class GrpcConnection
 {
     // Cache IDs are local to this stream. A release can reuse the same ID, so
     // also match the filter ID before forwarding an event to a new listener.
-    private readonly Dictionary<int, Registration> _listeners = new();
+    private interface IMapObserver
+    {
+        void Stop(Exception reason);
+        void Publish(MapEventMessage entry);
+    }
+
+    private readonly Dictionary<int, IMapObserver> _listeners = new();
 
     internal async Task<IAsyncDisposable> AddListenerAsync(int id, CacheListener listener, ByteString filter,
-        Func<object?, object?> decode)
+        GrpcCache cache)
     {
-        var registration = new Registration(this, id, listener, filter, decode);
+        var registration = new Registration(this, id, listener, filter, cache);
         lock (_gate)
         {
             if (_failure != null || _destroyed.Contains(id))
@@ -61,7 +67,7 @@ internal sealed partial class GrpcConnection
 
     private void ReceiveEvent(NamedCacheResponse response)
     {
-        Registration? registration;
+        IMapObserver? registration;
         lock (_gate)
         {
             if (response.Type == ResponseType.Destroyed)
@@ -98,16 +104,19 @@ internal sealed partial class GrpcConnection
     }
 
     private sealed class Registration(GrpcConnection owner, int cacheId, CacheListener listener,
-        ByteString filter, Func<object?, object?> decode) : IAsyncDisposable
+        ByteString filter, GrpcCache cache) : IAsyncDisposable, IMapObserver, IPrimingRegistration
     {
-        internal void Stop(Exception reason) => listener.Stop(reason);
+        public Task<PrimingReply> PrimeAsync(object key, CancellationToken token) =>
+            cache.PrimeAsync(owner, cacheId, key, token);
 
-        internal void Publish(MapEventMessage entry)
+        public void Stop(Exception reason) => listener.Stop(reason);
+
+        public void Publish(MapEventMessage entry)
         {
-            if (entry.FilterIds.Contains(listener.Id))
+            if (!entry.Priming && !entry.VersionUpdate && entry.FilterIds.Contains(listener.Id))
             {
                 listener.Publish(new((CacheEventKind)entry.Id, entry.Key, entry.OldValue, entry.NewValue,
-                    entry.Synthetic, entry.Expired, decode));
+                    entry.Synthetic, entry.Expired, cache.Decode));
             }
         }
 

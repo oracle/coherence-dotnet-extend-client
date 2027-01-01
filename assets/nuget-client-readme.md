@@ -100,11 +100,40 @@ await foreach (var change in subscription.ReadAllAsync(cancellationToken))
 }
 ```
 
-Registration waits for the server to acknowledge the first listener on the handle. Each subscription receives full entry changes in proxy arrival order. `OldValue.Found` is false for inserts and `NewValue.Found` is false for deletes. These flags distinguish a missing mapping from a stored null or zero. `IsSynthetic` and `IsExpired` reflect the flags supplied by the server. The remote listener receives all entries. Priming and versioned replay remain outside this preview.
+Registration waits for the server to acknowledge the first listener on the handle. Each subscription receives full entry changes in proxy arrival order. `OldValue.Found` is false for inserts and `NewValue.Found` is false for deletes. These flags distinguish a missing mapping from a stored null or zero. `IsSynthetic` and `IsExpired` reflect the flags supplied by the server. The remote listener receives all entries. Ordinary subscriptions deliver no initial observation or replay.
 
 Use one reader per subscription. Cancelling a read leaves its subscription active. Always dispose the subscription when finished. Disposing the last subscriber waits for removal on a live connection. Releasing the handle ends its subscriptions. Closing the session retires the connection and cancels any pending listener acknowledgements.
 
 A slow reader has its own bounded queue. Overflow fails only that subscription. Losing the connection, destroying the cache or truncating it fails the affected subscriptions. In each case `ReadAllAsync` and `Completion` report an `IOException` and discard unread events. Subscribe again explicitly and rebuild dependent state after a gap. A subsequent cache operation can reconnect without restoring a listener. An unconfirmed listener change retires the Extend cache channel or the gRPC session stream to prevent a stale registration from reaching a replacement subscriber.
+
+### Priming a single key
+
+Use `SubscribePrimedKeyAsync` to request an initial observation and receive ordinary changes for one serialized key.
+
+```csharp
+await using var order = await orders.SubscribePrimedKeyAsync(
+    42L, capacity: 256, cancellationToken: cancellationToken);
+
+if (order.Initial is { Found: true } initial)
+{
+    Console.WriteLine(initial.Value ?? "Stored null");
+}
+else
+{
+    Console.WriteLine("The priming event did not establish presence.");
+}
+
+await foreach (var change in order.ReadAllAsync(cancellationToken))
+{
+    Console.WriteLine($"{change.Kind} from {change.OldValue.Value} to {change.NewValue.Value}");
+}
+```
+
+`Initial` holds the value from the server's priming notification. An encoded POF null is a present mapping. When a notification carries no value bytes, `Initial` is null and presence is unknown. Use `GetAsync` if you need a fresh presence check. It can observe a later state.
+
+The client first joins the acknowledged full listener, then requests a single priming event on a temporary Extend cache channel or gRPC connection. Opening requires both the key acknowledgement and a matching server priming notification. The temporary registration closes after the observation. This keeps full old and new values available to sibling listeners. Extend requires NamedCache protocol 7 or later to identify priming replies.
+
+All cache changes count toward this subscriber's bounded buffer. The reader selects the serialized key before decoding ordinary events. Changes concurrent with registration can overlap or precede the observation. There is no shared ordering boundary between the two registrations. After a gap, dispose the subscriber and open another one explicitly. Priming supplies no replay, multi-key snapshot or atomic handoff.
 
 ### Selecting keys and changes in filter membership
 
@@ -294,4 +323,4 @@ Continuous aggregation requires Extend NamedCache version 13 or gRPC CacheServic
 - Pass a cancellation token as the final argument to bound a cache operation. Cancelling cache acquisition stops the caller's wait. The underlying classic connect, reconnect and cleanup methods run synchronously on background workers. A later acquisition or session disposal may need to wait for a cancelled connection attempt to finish or reach its configured timeout.
 - If a dispatched put or remove loses confirmation, `UncertainMutationException` reports that the server may have applied the operation. Reconcile the outcome before retrying. The provider does not replay the write.
 
-The classic synchronous `Tangosol.*` API remains available. This preview supports remote caches and read-through near caches. Standalone local caches, priming listeners and Topics remain outside this first typed API. The experimental gRPC provider has its own `Coherence.Client.Grpc` package.
+The classic synchronous `Tangosol.*` API remains available. This preview supports remote caches and read-through near caches. Standalone local caches, multi-key priming and Topics remain outside this first typed API. The experimental gRPC provider has its own `Coherence.Client.Grpc` package.

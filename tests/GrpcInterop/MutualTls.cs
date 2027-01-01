@@ -11,6 +11,7 @@ using System.Security.Cryptography.X509Certificates;
 using Grpc.Core;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Grpc;
+using Oracle.Coherence.Client.Events;
 
 using Tangosol.Net;
 using Tangosol.Run.Xml;
@@ -94,7 +95,18 @@ internal static class MutualTls
         {
             throw new InvalidDataException("Mutual TLS cache round trip failed.");
         }
-        await cache.RemoveAsync("key", deadline.Token);
+        await using (var primed = await cache.SubscribePrimedKeyAsync("key", cancellationToken: deadline.Token))
+        {
+            await using var changes = primed.ReadAllAsync(deadline.Token).GetAsyncEnumerator();
+            await cache.RemoveAsync("key", deadline.Token);
+            if (primed.Initial != new CacheValue<string>(true, "authenticated") ||
+                !await changes.MoveNextAsync() || changes.Current.Kind != CacheEventKind.Deleted ||
+                changes.Current.OldValue != primed.Initial)
+            {
+                throw new InvalidDataException("Mutual TLS priming failed or lost the old value.");
+            }
+        }
+        Console.WriteLine("Verified isolated key priming over mutual TLS.");
         Console.WriteLine($"Mutual TLS passed on {Environment.Version}.");
 
         using var config = File.OpenText("tests/GrpcInterop/extend.xml");
