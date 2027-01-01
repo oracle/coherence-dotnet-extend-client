@@ -99,6 +99,16 @@ public interface INamedCache<TKey, TValue> : IAsyncDisposable where TKey : notnu
     /// <remarks>The batch is not atomic across keys. A lost reply can leave any subset applied.</remarks>
     Task PutAllAsync(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken cancellationToken = default);
 
+    /// <summary>Atomically insert a value only if the key is absent. A stored null blocks insertion.</summary>
+    Task<bool> TryAddAsync(TKey key, TValue value, CancellationToken cancellationToken = default);
+
+    /// <summary>Atomically replace a present mapping if its value equals the comparison value on the server.</summary>
+    Task<bool> TryUpdateAsync(TKey key, TValue newValue, TValue comparisonValue,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Atomically remove a present mapping if its value equals the comparison value on the server.</summary>
+    Task<bool> TryRemoveAsync(TKey key, TValue comparisonValue, CancellationToken cancellationToken = default);
+
     /// <summary>Remove the mapping, if present.</summary>
     Task RemoveAsync(TKey key, CancellationToken cancellationToken = default);
 

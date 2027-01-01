@@ -138,6 +138,8 @@ try
             await RoundTripParcel(extend, grpc, args[0], args[1]);
             await CheckBatchAsync(extend, grpc);
             await CheckBatchAsync(grpc, extend);
+            await CheckConditionalAsync(extend, grpc);
+            await CheckConditionalAsync(grpc, extend);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
             Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
@@ -181,6 +183,37 @@ try
 finally
 {
     CacheFactory.Shutdown();
+}
+
+static async Task CheckConditionalAsync(ICoherenceSession writer, ICoherenceSession reader)
+{
+    const string name = "grpc-conditional";
+    var cache = await writer.GetCacheAsync<string, string?>(name);
+    var peer = await reader.GetCacheAsync<string, string?>(name);
+    string key = Guid.NewGuid().ToString();
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var token = limit.Token;
+    try
+    {
+        Check(!await cache.TryRemoveAsync(key, null, token), "Removed an absent mapping");
+        Check(!await cache.TryUpdateAsync(key, "invalid", null, token), "Updated an absent mapping");
+        Check(await cache.TryAddAsync(key, null, token), "Failed to insert null");
+        Check(!await peer.TryAddAsync(key, "invalid", token), "Overwrote a present null");
+        Check(await peer.GetAsync(key, token) == new CacheValue<string?>(true, null), "Lost a present null");
+        var race = await Task.WhenAll(cache.TryUpdateAsync(key, "first", null, token),
+            peer.TryUpdateAsync(key, "second", null, token));
+        Check(race[0] != race[1], "Concurrent updates did not have a single winner");
+        string winner = race[0] ? "first" : "second";
+        Check(!await cache.TryRemoveAsync(key, null, token), "Removed a different value");
+        Check(await cache.TryUpdateAsync(key, null, winner, token), "Failed to update to null");
+        Check(await cache.TryRemoveAsync(key, null, token), "Failed to remove present null");
+        Check(!(await peer.GetAsync(key, token)).Found, "Peer missed conditional removal");
+        Console.WriteLine("Verified atomic conditional writes, present null and a cross-provider race.");
+    }
+    finally
+    {
+        await cache.RemoveAsync(key);
+    }
 }
 
 static async Task CheckBatchAsync(ICoherenceSession writer, ICoherenceSession reader)

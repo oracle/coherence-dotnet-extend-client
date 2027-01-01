@@ -13,6 +13,7 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 * Negotiate `CacheService` version 1, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
 * Send bulk writes in each direction. Check concurrent bulk replies with missing, repeated, composite and null-valued keys, server expiry and a lost bulk write acknowledgement.
+* Race conditional writers across providers, distinguish a stored null from an absent key and cancel a conditional insertion after the server applies it.
 * Read and update an instrumented Java `@PortableType` using a composite key. Java verifies the changes and the preservation of unknown fields, an intermediate type and a nested record.
 * Delay encrypted responses on a loopback relay during the mutual TLS run. After the classic client observes a write, cancel the wait, exceed the deadline or disconnect. Check that the client reports an uncertain outcome and that a newer write survives. A late reply must not complete a different request.
 * Confirm a server-side destroy event invalidates the old proxy. Reacquisition must allocate a new, ready proxy.

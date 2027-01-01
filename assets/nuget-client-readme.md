@@ -36,6 +36,18 @@ Both providers send one request per nonempty batch. `GetAllAsync` returns the or
 
 `PutWithExpiryAsync` sets a server-side lifetime for one entry. Positive times round up to milliseconds. `TimeSpan.Zero` selects the configured default and `Timeout.InfiniteTimeSpan` requests no expiration. Other negative values raise `ArgumentOutOfRangeException`. A cancellation token controls the local wait independently of the entry lifetime.
 
+## Conditional writes
+
+```csharp
+bool created = await orders.TryAddAsync(42L, "placed");
+bool paid = await orders.TryUpdateAsync(42L, newValue: "paid", comparisonValue: "placed");
+bool removed = await orders.TryRemoveAsync(42L, comparisonValue: "paid");
+```
+
+Each call runs a single entry processor on the server. `TryAddAsync` requires an absent key. A stored null counts as present and can be matched by passing null as the comparison value to `TryUpdateAsync` or `TryRemoveAsync`. Comparisons use the server's equality semantics for the deserialized values. Use types with a suitable Java equality implementation.
+
+A failed precondition returns `false`. A server rejection raises an error. A lost confirmation raises `UncertainMutationException`. Reconcile the current state before deciding whether to retry.
+
 ## Session POF registrations
 
 Each session builds a private copy of the application's POF configuration at connection time. To replace that configuration, supply a POF XML resource with `UsePof`. Include the Coherence system types in your resource. You can also add individual types to the registry.

@@ -236,6 +236,24 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
+    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var request = (InvokeRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeRequest.TYPE_ID);
+        request.Key = endpoint.Cache.KeyToBinaryConverter.Convert(key);
+        request.Processor = ConditionalMutation.Create(expected, replacement);
+        var result = await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+        try
+        {
+            return ConditionalMutation.Applied(endpoint.Cache.FromBinaryConverter.Convert(result));
+        }
+        catch (Exception error)
+        {
+            throw new UncertainMutationException(endpoint.Cache.CacheName, error);
+        }
+    }
+
     public async Task RemoveAsync(object key, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);

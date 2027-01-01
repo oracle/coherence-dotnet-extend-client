@@ -268,6 +268,33 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
         return SendAsync(NamedCacheRequestType.Put, request, token, name);
     }
 
+    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var encoded = Encode(key);
+        var request = new ExecuteRequest
+        {
+            Agent = Encode(ConditionalMutation.Create(expected, replacement)),
+            Keys = new KeysOrFilter { Key = encoded }
+        };
+        var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, name).ConfigureAwait(false);
+        try
+        {
+            var entry = response.Message.Unpack<BinaryKeyAndValue>();
+            if (entry.Key != encoded)
+            {
+                throw new InvalidDataException("Mismatched conditional mutation response key.");
+            }
+            return ConditionalMutation.Applied(entry.Value.IsEmpty ? null :
+                SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+        }
+        catch (Exception error)
+        {
+            throw new UncertainMutationException(name, error);
+        }
+    }
+
     public Task RemoveAsync(object key, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

@@ -181,6 +181,9 @@ internal sealed class GrpcConnection : IAsyncDisposable
             bool matches = request.Type switch
             {
                 NamedCacheRequestType.EnsureCache => result.CacheId > 0,
+                NamedCacheRequestType.Invoke =>
+                    (result.CacheId == 0 || result.CacheId == request.CacheId) &&
+                    result.Message is { } row && row.Is(BinaryKeyAndValue.Descriptor),
                 NamedCacheRequestType.IsReady =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
                     result.Message is { } ready && ready.Is(BoolValue.Descriptor),

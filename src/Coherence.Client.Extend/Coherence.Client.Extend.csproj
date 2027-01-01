@@ -4,6 +4,7 @@
     <Description>Extend provider for Oracle Coherence typed sessions.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ConditionalMutation.cs" Link="ConditionalMutation.cs" />
     <ProjectReference Include="../Coherence.Client/Coherence.Client.csproj" />
     <ProjectReference Include="../Coherence/Coherence.csproj" />
   </ItemGroup>

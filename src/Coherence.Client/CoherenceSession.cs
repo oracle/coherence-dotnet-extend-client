@@ -31,6 +31,8 @@ internal interface ICacheTransport : IAsyncDisposable
     Task PutAsync(object key, object? value, long expiryMillis, CancellationToken token);
     Task PutAllAsync<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> entries, CancellationToken token)
         where TKey : notnull;
+    Task<bool> TryMutateAsync(object key, CacheValue<object?> expected, CacheValue<object?> replacement,
+        CancellationToken token);
     Task RemoveAsync(object key, CancellationToken token);
 }
 
@@ -241,6 +243,25 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
             var cache = ActiveCache;
             cancellationToken.ThrowIfCancellationRequested();
             return entries.Count == 0 ? Task.CompletedTask : cache.PutAllAsync(entries, cancellationToken);
+        }
+
+        public Task<bool> TryAddAsync(TKey key, TValue value, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.TryMutateAsync(key, default, new(true, value), cancellationToken);
+        }
+
+        public Task<bool> TryUpdateAsync(TKey key, TValue newValue, TValue comparisonValue,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.TryMutateAsync(key, new(true, comparisonValue), new(true, newValue), cancellationToken);
+        }
+
+        public Task<bool> TryRemoveAsync(TKey key, TValue comparisonValue, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.TryMutateAsync(key, new(true, comparisonValue), default, cancellationToken);
         }
 
         public Task RemoveAsync(TKey key, CancellationToken cancellationToken = default)
