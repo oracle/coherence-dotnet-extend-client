@@ -1,9 +1,9 @@
 # Typed gRPC cache interoperability
 
-Run this opt-in test from the repository root with Bash, Python 3.8+, Maven 3.9, JDK 21, the .NET 10 and 11 SDKs and access to the Maven and NuGet repositories. Leave loopback ports 18844 (cluster), 18845 (Extend) and 18846 (gRPC) free.
+CI runs this fixture on Linux, macOS and Windows. Run it locally from the repository root with Python 3.8+, Maven 3.9, JDK 21, the .NET 10 and 11 SDKs and access to the Maven and NuGet repositories. Leave loopback ports 18844 (cluster), 18845 (Extend) and 18846 (gRPC) free.
 
 ```sh
-bash tests/scripts/test-grpc-cache.sh
+python3 tests/scripts/test-grpc-cache.py
 ```
 
 The script uses the active YY.MM release and the snapshot at the end of the [CE release matrix](../scripts/coherence-releases.py). For each exact Maven version, it instruments both generations of the Java model, generates C# from the older generation and starts a single Java member with two proxies over the same POF-backed data. It runs both .NET targets, asks the newer Java model to read the result and stops the member. The six-line Extend matrix runs independently.

@@ -37,4 +37,4 @@ A missing mapping has `Found == false`. A stored null has `Found == true` and a 
 
 Use `GrpcOptions.PofConfiguration` to select a POF XML file or resource. Otherwise, each session takes a private snapshot of the application's registry. Register compatible types on Java and .NET. This preview still references the classic Coherence assembly for POF. Extracting standalone POF, reconnect policies, key association, authenticated deployments and broader NamedCache operations remain future work.
 
-The repository's `tests/scripts/test-grpc-cache.sh` exercises both runtimes against the active stable release and mainline. See `tests/GrpcFixture/README.md` for prerequisites and the protocol source pin.
+The repository's `tests/scripts/test-grpc-cache.py` exercises both runtimes against the active stable release and mainline. See `tests/GrpcFixture/README.md` for prerequisites and the protocol source pin.
