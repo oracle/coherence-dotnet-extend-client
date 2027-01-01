@@ -240,6 +240,21 @@
       <autostart>true</autostart>
     </proxy-scheme>
 
+    <!-- A second scoped route to the same storage for session isolation tests. -->
+    <proxy-scheme>
+      <service-name>Billing:ScopedProxy</service-name>
+      <acceptor-config>
+        <tcp-acceptor>
+          <local-address>
+            <address>127.0.0.1</address>
+            <port>0</port>
+          </local-address>
+        </tcp-acceptor>
+        <serializer>pof</serializer>
+      </acceptor-config>
+      <autostart>true</autostart>
+    </proxy-scheme>
+
     <!-- Default Proxy for testing embedded cache config-->
     <proxy-scheme>
       <service-name>Proxy</service-name>

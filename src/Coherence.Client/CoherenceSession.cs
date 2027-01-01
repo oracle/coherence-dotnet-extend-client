@@ -24,13 +24,16 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     // Serialize resource ownership changes, never cache reads and writes.
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly Dictionary<string, CacheHandle> _caches = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _shutdown = new();
     private volatile bool _disposed;
 
     public async Task<INamedCache<TKey, TValue>> GetCacheAsync<TKey, TValue>(
         string name, CancellationToken cancellationToken = default) where TKey : notnull
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_shutdown.IsCancellationRequested, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        await _lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -40,7 +43,12 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
                     ?? throw new InvalidOperationException($"Cache '{name}' is already open with different types.");
             }
 
-            var cache = await transport.OpenCacheAsync(name, cancellationToken).ConfigureAwait(false);
+            var cache = await transport.OpenCacheAsync(name, linked.Token).ConfigureAwait(false);
+            if (linked.IsCancellationRequested)
+            {
+                await cache.DisposeAsync().ConfigureAwait(false);
+                linked.Token.ThrowIfCancellationRequested();
+            }
             var handle = new NamedCache<TKey, TValue>(this, name, cache);
             _caches.Add(name, handle);
             return handle;
@@ -71,6 +79,7 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
 
     public async ValueTask DisposeAsync()
     {
+        _shutdown.Cancel();
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {

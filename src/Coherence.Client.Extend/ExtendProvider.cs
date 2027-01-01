@@ -8,6 +8,7 @@ using System.Security.Principal;
 
 using Tangosol.Net;
 using Tangosol.Net.Impl;
+using Tangosol.Net.Messaging;
 
 namespace Oracle.Coherence.Client.Extend;
 
@@ -18,28 +19,50 @@ public static class ExtendProvider
     /// Use a file or assembly resource containing the cache configuration.
     /// The proxy connection is established on first cache acquisition.
     /// </summary>
-    public static CoherenceBuilder UseExtend(this CoherenceBuilder builder, string configuration)
+    public static CoherenceBuilder UseExtend(this CoherenceBuilder builder, string configuration) =>
+        builder.UseExtend(configuration, null);
+
+    /// <summary>Configure Extend with a private snapshot of the specified POF registrations.</summary>
+    public static CoherenceBuilder UseExtend(this CoherenceBuilder builder, string configuration,
+        Action<ExtendOptions>? configure)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration);
-        return builder.UseProvider(token => Task.Run<ISessionTransport>(
-            () => new ExtendSession(configuration), token));
+        var options = new ExtendOptions();
+        configure?.Invoke(options);
+        var apply = options.Snapshot();
+        return builder.UseProvider(token => Task.Run<ISessionTransport>(() =>
+        {
+            var factory = new DefaultConfigurableCacheFactory(configuration);
+            try
+            {
+                apply(factory);
+                token.ThrowIfCancellationRequested();
+                return new ExtendSession(factory);
+            }
+            catch
+            {
+                factory.Shutdown();
+                throw;
+            }
+        }, token));
     }
 }
 
-internal sealed class ExtendSession(string configuration) : ISessionTransport
+internal sealed class ExtendSession(DefaultConfigurableCacheFactory factory) : ISessionTransport
 {
-    private readonly DefaultConfigurableCacheFactory _factory = new(configuration);
+    private Task _pendingCleanup = Task.CompletedTask;
     private readonly IPrincipal? _principal = Thread.CurrentPrincipal;
 
-    public Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token)
+    public async Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token)
     {
         // Classic scheme resolution and opening the initial channel are synchronous.
         // Keep these lifecycle calls off the caller's context. Data operations use Send.
-        return Task.Run<ICacheTransport>(() =>
+        await _pendingCleanup.WaitAsync(token).ConfigureAwait(false);
+        var opening = Task.Run<ICacheTransport>(() =>
         {
             Thread.CurrentPrincipal = _principal;
-            var cache = _factory.EnsureCache(name);
+            var cache = factory.EnsureCache(name);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -48,25 +71,67 @@ internal sealed class ExtendSession(string configuration) : ISessionTransport
                 {
                     throw new NotSupportedException($"Cache '{name}' requires a remote-cache-scheme.");
                 }
-                return new ExtendCache(remote, () => Release(cache));
+                return new ExtendCache(remote, () =>
+                {
+                    Thread.CurrentPrincipal = _principal;
+                    return cache is SafeNamedCache wrapper
+                        ? (RemoteNamedCache) wrapper.RunningNamedCache
+                        : throw new ConnectionException("Extend cache has no reconnectable service.");
+                }, () => Release(cache));
             }
             catch
             {
-                _factory.ReleaseCache(cache);
+                factory.ReleaseCache(cache);
                 throw;
             }
         }, token);
+        try
+        {
+            return await opening.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The classic connection attempt may still finish. Don't let it
+            // release a new generation of the same cache after reacquisition.
+            _pendingCleanup = DrainCancelledOpenAsync(opening);
+            throw;
+        }
+    }
+
+    private static async Task DrainCancelledOpenAsync(Task<ICacheTransport> opening)
+    {
+        ICacheTransport cache;
+        try
+        {
+            cache = await opening.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // A failed open already released any partial acquisition.
+            return;
+        }
+        await cache.DisposeAsync().ConfigureAwait(false);
     }
 
     private void Release(INamedCache cache)
     {
         Thread.CurrentPrincipal = _principal;
-        _factory.ReleaseCache(cache);
+        factory.ReleaseCache(cache);
     }
 
-    public ValueTask DisposeAsync() => new(Task.Run(() =>
+    public async ValueTask DisposeAsync()
     {
-        Thread.CurrentPrincipal = _principal;
-        _factory.Shutdown();
-    }));
+        try
+        {
+            await _pendingCleanup.ConfigureAwait(false);
+        }
+        finally
+        {
+            await Task.Run(() =>
+            {
+                Thread.CurrentPrincipal = _principal;
+                factory.Shutdown();
+            }).ConfigureAwait(false);
+        }
+    }
 }

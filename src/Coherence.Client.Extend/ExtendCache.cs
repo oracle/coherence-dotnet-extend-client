@@ -13,20 +13,46 @@ using Tangosol.Net.Messaging.Impl.NamedCache;
 
 namespace Oracle.Coherence.Client.Extend;
 
-internal sealed class ExtendCache(RemoteNamedCache cache, Action release) : ICacheTransport
+internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
+    : ICacheTransport
 {
-    // Keep the channel and its converters together for the lifetime of this handle.
-    private readonly IChannel _channel = cache.Channel;
+    private readonly Lock _gate = new();
+    private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
+    private bool _closed;
+
+    // Only a new operation may reconnect. Each request uses the same snapshot
+    // for conversion, dispatch and completion, even if its channel later dies.
+    private Task<Endpoint> AcquireAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_endpoint.IsCompleted && (!_endpoint.IsCompletedSuccessfully || !_endpoint.Result.Channel.IsOpen))
+            {
+                _endpoint = Task.Run(() => new Endpoint(reconnect()));
+            }
+            return _endpoint.WaitAsync(token);
+        }
+    }
+
+    private sealed class Endpoint(RemoteNamedCache cache)
+    {
+        internal RemoteNamedCache Cache { get; } = cache;
+        internal IChannel Channel { get; } = cache.Channel
+            ?? throw new ConnectionException("The Extend channel closed during acquisition.");
+    }
 
     public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var request = (GetAllRequest)_channel.MessageFactory.CreateMessage(GetAllRequest.TYPE_ID);
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (GetAllRequest)endpoint.Channel.MessageFactory.CreateMessage(GetAllRequest.TYPE_ID);
         request.Keys = new[] { cache.KeyToBinaryConverter.Convert(key) };
 
         // A singleton GetAll reports presence even when the stored value is null.
         // Inspect the single value directly since the returned key may be undecorated.
-        var result = (IDictionary?)await SendAsync(request, false, token).ConfigureAwait(false);
+        var result = (IDictionary?)await SendAsync(endpoint, request, false, token).ConfigureAwait(false);
         if (result is null || result.Count == 0)
         {
             return default;
@@ -40,31 +66,33 @@ internal sealed class ExtendCache(RemoteNamedCache cache, Action release) : ICac
         return new(true, cache.FromBinaryConverter.Convert(value));
     }
 
-    public Task PutAsync(object key, object? value, CancellationToken token)
+    public async Task PutAsync(object key, object? value, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var request = (PutRequest)_channel.MessageFactory.CreateMessage(PutRequest.TYPE_ID);
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (PutRequest)endpoint.Channel.MessageFactory.CreateMessage(PutRequest.TYPE_ID);
         request.Key = cache.KeyToBinaryConverter.Convert(key);
         request.Value = cache.ValueToBinaryConverter.Convert(value);
         request.IsReturnRequired = false;
-        return SendAsync(request, true, token);
+        await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    public Task RemoveAsync(object key, CancellationToken token)
+    public async Task RemoveAsync(object key, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var request = (RemoveRequest)_channel.MessageFactory.CreateMessage(RemoveRequest.TYPE_ID);
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var cache = endpoint.Cache;
+        var request = (RemoveRequest)endpoint.Channel.MessageFactory.CreateMessage(RemoveRequest.TYPE_ID);
         request.Key = cache.KeyToBinaryConverter.Convert(key);
         request.IsReturnRequired = false;
-        return SendAsync(request, true, token);
+        await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    private async Task<object?> SendAsync(IRequest request, bool mutation, CancellationToken token)
+    private static async Task<object?> SendAsync(Endpoint endpoint, IRequest request, bool mutation, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try
         {
-            var status = (Request.RequestStatus)_channel.Send(request);
+            var status = (Request.RequestStatus)endpoint.Channel.Send(request);
             var response = await status.WaitForResponseAsync(token).ConfigureAwait(false);
             return response.Result;
         }
@@ -72,9 +100,20 @@ internal sealed class ExtendCache(RemoteNamedCache cache, Action release) : ICac
             { DispatchStarted: true, HasFailureResponse: false })
         {
             // A send can fail partway through. Never retry a mutation.
-            throw new UncertainMutationException(cache.CacheName, e);
+            throw new UncertainMutationException(endpoint.Cache.CacheName, e);
         }
     }
 
-    public ValueTask DisposeAsync() => new(Task.Run(release));
+    public async ValueTask DisposeAsync()
+    {
+        Task<Endpoint> pending;
+        lock (_gate)
+        {
+            _closed = true;
+            pending = _endpoint;
+        }
+        // Observe a failed reconnect without throwing it again on release.
+        await ((Task) pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await Task.Run(release).ConfigureAwait(false);
+    }
 }

@@ -41,6 +41,18 @@ public class RequestCompletionTests
     }
 
     [Test]
+    public async Task CallerContinuationDoesNotRunUnderTheStatusLock()
+    {
+        var channel = new TestChannel();
+        var status = channel.Begin();
+        var observed = status.WaitForResponseAsync(default).ContinueWith(
+            _ => Monitor.IsEntered(status), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        status.Response = new NamedCacheResponse();
+        Assert.IsFalse(await observed.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Test]
     public async Task CancellationUnregistersAndIgnoresLateResponse()
     {
         var channel = new TestChannel();

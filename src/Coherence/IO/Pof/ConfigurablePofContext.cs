@@ -225,6 +225,22 @@ namespace Tangosol.IO.Pof
         public ConfigurablePofContext()
         {}
 
+        // Session registrations must never enter the process-wide, URI-keyed
+        // configuration cache. Build a private snapshot, including serializers.
+        internal static ConfigurablePofContext CreateIsolated(string locator, Action<IXmlElement> configure)
+        {
+            var context = new ConfigurablePofContext();
+            context.m_configFile = locator == null ? DefaultPofConfigResource : ResourceLoader.GetResource(locator);
+            context.m_xml = locator == null
+                ? (IXmlElement) LoadDefaultPofConfig().Clone()
+                : XmlHelper.LoadResource(context.m_configFile, "POF configuration");
+            configure(context.m_xml);
+            context.m_cfg = context.CreatePofConfig();
+            context.m_xml = context.m_cfg.m_xml;
+            context.m_isReferenceEnabled = context.m_cfg.m_isReferenceEnabled;
+            return context;
+        }
+
         /// <summary>
         /// Create a <b>ConfigurablePofContext</b> that will load
         /// configuration information from the specified locator.
