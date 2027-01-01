@@ -208,11 +208,25 @@ public class ConnectionFaultTests
             Resume();
         }
 
+        private async ValueTask<TcpClient> AcceptAsync(CancellationToken token)
+        {
+            try
+            {
+                return await _listener.AcceptTcpClientAsync(token);
+            }
+            catch (SocketException e) when (token.IsCancellationRequested &&
+                                            e.SocketErrorCode == SocketError.OperationAborted)
+            {
+                // Windows can report WSA_OPERATION_ABORTED when stopping a pending accept.
+                throw new OperationCanceledException("Listener stopped.", e, token);
+            }
+        }
+
         private async Task ServeAsync(CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
-                using var client = await _listener.AcceptTcpClientAsync(token);
+                using var client = await AcceptAsync(token);
                 _current = client;
                 Interlocked.Increment(ref _connections);
                 using var server = new TcpClient();
