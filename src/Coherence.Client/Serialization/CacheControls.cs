@@ -22,7 +22,8 @@ internal sealed class CacheControls(CacheCodec codec)
         GreaterOrEqual = 69, Greater = 70, IsNotNull = 73, IsNull = 74,
         LessOrEqual = 75, Less = 76, Limit = 78,
         NotEqual = 81, Not = 82, Or = 83, Present = 84, Composite = 90, Conditional = 91,
-        Put = 92, Remove = 94, Extract = 95, Increment = 96, Multiply = 97, Universal = 192
+        Put = 92, Remove = 94, Extract = 95, Increment = 96, Multiply = 97, Universal = 192,
+        Regex = 201
     }
 
     internal static byte[] Always() => Write(Id.Always);
@@ -61,6 +62,7 @@ internal sealed class CacheControls(CacheCodec codec)
     {
         Relation.Equal => Id.Equal,
         Relation.NotEqual => Id.NotEqual,
+        Relation.Matches => Id.Regex,
         Relation.Greater => Id.Greater,
         Relation.GreaterOrEqual => Id.GreaterOrEqual,
         Relation.Less => Id.Less,

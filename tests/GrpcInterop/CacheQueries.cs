@@ -17,6 +17,7 @@ internal static class CacheQueryInterop
     internal static async Task VerifyAsync(ICoherenceSession extend, ICoherenceSession grpc)
     {
         await QueryScan.VerifyAsync(grpc);
+        await RegexQueryChecks.VerifyAsync(grpc);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = deadline.Token;
         string name = $"grpc-query-{Guid.NewGuid():N}";

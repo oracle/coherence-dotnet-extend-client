@@ -34,6 +34,7 @@ internal static class CacheQueries
         Relation.NotEqual when value is null => new IsNotNullFilter(extractor),
         Relation.Equal => new EqualsFilter(extractor, value),
         Relation.NotEqual => new NotEqualsFilter(extractor, value),
+        Relation.Matches => new RegexFilter(extractor, (string)value!),
         Relation.Greater => new GreaterFilter(extractor, (IComparable)value!),
         Relation.GreaterOrEqual => new GreaterEqualsFilter(extractor, (IComparable)value!),
         Relation.Less => new LessFilter(extractor, (IComparable)value!),
