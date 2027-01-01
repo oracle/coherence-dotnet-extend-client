@@ -12,7 +12,7 @@ using Legacy = Tangosol.Net;
 
 if (args is not [var configuration, var endpoint])
 {
-    Console.Error.WriteLine("Usage: OrderMigration <Extend cache XML path> <gRPC endpoint URI>");
+    await Console.Error.WriteLineAsync("Usage: OrderMigration <Extend cache XML path> <gRPC endpoint URI>");
     return 2;
 }
 
