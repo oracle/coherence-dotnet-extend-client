@@ -29,12 +29,4 @@ internal static class ConditionalMutation
         // array so only a failed precondition returns null, even on a stored null.
         return new ConditionalProcessor(condition, new CompositeProcessor([change]));
     }
-
-    /// <summary>Never report a failed condition for an invalid mutation response.</summary>
-    internal static bool Applied(object? result) => result switch
-    {
-        null => false,
-        object?[] { Length: 1 } values when values[0] is null => true,
-        _ => throw new InvalidDataException("Invalid conditional mutation response.")
-    };
 }

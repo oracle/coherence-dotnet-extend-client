@@ -10,8 +10,7 @@ using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Grpc.Protocol;
 using Oracle.Coherence.Client.Processing;
 using Oracle.Coherence.Client.Query;
-using Tangosol.Util;
-using Tangosol.Util.Filter;
+using Oracle.Coherence.Client.Serialization;
 
 namespace Oracle.Coherence.Client.Grpc;
 
@@ -21,7 +20,7 @@ internal sealed partial class GrpcCache : IQueryTransport
         FilterDefinition filter, int limit, CancellationToken token) where TKey : notnull
     {
         var binding = await BindAsync(token).ConfigureAwait(false);
-        var payload = new QueryRequest { Filter = Encode(new LimitFilter(CacheQueries.Create(filter), limit)) };
+        var payload = new QueryRequest { Filter = Control(_controls.Limit(filter, limit)) };
         var request = new NamedCacheRequest
         {
             Type = NamedCacheRequestType.QueryEntries, CacheId = binding.Id, Message = Any.Pack(payload)
@@ -102,8 +101,8 @@ internal sealed partial class GrpcCache : IQueryTransport
         token.ThrowIfCancellationRequested();
         var payload = new ExecuteRequest
         {
-            Agent = Encode(CacheAggregators.Create(kind)),
-            Keys = new KeysOrFilter { Filter = Encode(CacheQueries.Create(filter)) }
+            Agent = Control(CacheControls.Aggregate(kind)),
+            Keys = new KeysOrFilter { Filter = Control(_controls.Filter(filter)) }
         };
         var response = await SendAsync(NamedCacheRequestType.Aggregate, payload, token).ConfigureAwait(false);
         return Decode(response.Message.Unpack<BytesValue>().Value);
@@ -112,14 +111,11 @@ internal sealed partial class GrpcCache : IQueryTransport
     public async Task IndexAsync(Projection projection, bool add, bool ordered, CancellationToken token)
     {
         var binding = await BindAsync(token).ConfigureAwait(false);
-        var payload = new IndexRequest { Extractor = Encode(CacheQueries.Extract(projection)), Add = add, Sorted = ordered };
+        var payload = new IndexRequest { Extractor = Control(CacheControls.Extract(projection)), Add = add, Sorted = ordered };
         var request = new NamedCacheRequest
         {
             Type = NamedCacheRequestType.Index, CacheId = binding.Id, Message = Any.Pack(payload)
         };
         await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
     }
-
-    private object? Decode(ByteString bytes) =>
-        bytes.IsEmpty ? null : SerializationHelper.FromBinary(new Binary(bytes.ToByteArray()), context);
 }

@@ -83,8 +83,29 @@ Use the shared `Oracle.Coherence.Client.Query` extensions for bounded queries, s
 
 Import `Oracle.Coherence.Client.Events` and use `await using var changes = await cache.SubscribeAsync()` followed by `await foreach (var change in changes.ReadAllAsync(token))`. The active handle shares one remote all-entry listener. Each reader has its own bounded queue. The last disposal waits for the server's removal acknowledgement. After overflow, disconnect, truncate or destroy, the reader fails with `IOException`. Rebuild any dependent state and subscribe again explicitly. Chain `ForKey(key)` or `SelectTransitions((key, value) => ...)` on `ReadAllAsync(token)` for local selection. Every incoming change still counts toward the buffer limit. Priming, replay and server-side selection remain outside this preview.
 
+## POF models
+
+By default, a session creates an independent scalar context from `Coherence.Pof`. A gRPC-only application needs neither the classic client nor the Extend provider. For an application model, build a context with the same type IDs as the Java peer. For example, given an instrumented Java hierarchy and the corresponding C# classes generated with `--standalone`, register each known level.
+
+```csharp
+using Oracle.Coherence.Pof;
+
+var models = PofContext.CreateBuilder()
+    .RegisterPortableType<Asset>()
+    .RegisterPortableType<Parcel>()
+    .Build();
+
+await using var session = await Coherence.CreateBuilder()
+    .UseGrpc(new Uri("https://cache.example.com:1408"), options => options.PofContext = models)
+    .ConnectAsync();
+```
+
+When updating a newer model, edit the object returned by the cache to preserve unknown fields and hierarchy levels. The standalone codec supports scalars, registered models, object arrays and lists. It can preserve unknown wire data without interpreting it.
+
+For existing classic models, reference `Coherence.Client.Extend` as well and set `GrpcOptions.PofConfiguration` to your POF XML file or resource. Only this explicit option loads the classic adapter. The transport remains gRPC. Applications that previously relied on automatic discovery of their classic registry must now select that XML explicitly. Supplying both options fails during configuration. Requesting XML without the adapter fails before opening a connection.
+
 ## Scope of the proof
 
-Use `GrpcOptions.PofConfiguration` to select a POF XML file or resource. Otherwise, each session takes a private snapshot of the application's registry. Register compatible types on Java and .NET. This preview still references the classic Coherence assembly for POF. Extracting standalone POF, endpoint discovery, key association, application authentication and broader NamedCache operations remain future work.
+Endpoint discovery, key association, application authentication and broader NamedCache operations remain future work.
 
 The repository's `tests/scripts/test-grpc-cache.py` exercises both runtimes against the active stable release and mainline. See `tests/GrpcFixture/README.md` for prerequisites and the protocol source pin.

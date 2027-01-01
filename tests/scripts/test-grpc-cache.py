@@ -39,6 +39,9 @@ def prepare(version, out):
 
     run("java", "-cp", jars + os.pathsep + str(out / "v1"),
         "tools/portable-type/GeneratePortableTypes.java", out / "Models.g.cs", "Model", "sample.Parcel")
+    run("java", "-cp", jars + os.pathsep + str(out / "v1"),
+        "tools/portable-type/GeneratePortableTypes.java", "--standalone",
+        out / "Standalone.g.cs", "ParcelModel", "sample.Parcel")
     cp = jars + os.pathsep + str(out / "v2")
     run("javac", "-proc:none", "-cp", cp, "-d", out / "v2", MODELS / "Interop.java")
     run("java", "-cp", cp, "sample.Interop", "write", out / "java.pof")
@@ -86,7 +89,9 @@ def exercise(cp, out, tls, consumers):
                 result = out / f"{tfm}.pof"
                 run("dotnet", app, out / "java.pof", result)
                 run("java", "-cp", cp, "sample.Interop", "verify", result)
-                exercise_consumers(consumers, tfm)
+                edited = out / f"standalone-{tfm}.pof"
+                exercise_consumers(consumers, tfm, out / "java.pof", edited)
+                run("java", "-cp", cp, "sample.Interop", "verify", edited)
     except BaseException:
         print(log.read_text(errors="replace"), file=sys.stderr)
         raise
@@ -113,7 +118,7 @@ def main():
             out.mkdir()
             cp = prepare(version, out)
             if index == 0:
-                build_consumers(consumers)
+                build_consumers(consumers, out / "Standalone.g.cs")
             exercise(cp, out, tls=False, consumers=consumers)
             exercise(cp, out, tls=True, consumers=consumers)
 

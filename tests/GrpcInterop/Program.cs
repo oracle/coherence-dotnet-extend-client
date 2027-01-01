@@ -169,14 +169,17 @@ try
         await VerifyCacheLifecycleAsync(endpoint, init, timeout);
         classic[key] = "classic";
         await using var extend = await Coherence.CreateBuilder().UseExtend(path).ConnectAsync();
-        await using (var grpc = await Coherence.CreateBuilder()
-            .UseGrpc(endpoint, o => o.PofConfiguration = "tests/GrpcInterop/pof.xml").ConnectAsync())
+        await using (var grpc = await Coherence.CreateBuilder().UseGrpc(endpoint).ConnectAsync())
         {
             await ClientChecks.CacheEventChecks.VerifyAsync(grpc, extend);
             await ClientChecks.CacheEventChecks.VerifyAsync(extend, grpc);
             await CacheMaintenance.VerifyAsync(grpc, extend);
             await CacheMaintenance.VerifyAsync(extend, grpc);
-            await RoundTripParcel(extend, grpc, args[0], args[1]);
+            await using (var xmlSession = await Coherence.CreateBuilder()
+                .UseGrpc(endpoint, o => o.PofConfiguration = "tests/GrpcInterop/pof.xml").ConnectAsync())
+            {
+                await RoundTripParcel(extend, xmlSession, args[0], args[1]);
+            }
             await CheckBatchAsync(extend, grpc);
             await CheckBatchAsync(grpc, extend);
             await CheckConditionalAsync(extend, grpc);
@@ -338,11 +341,10 @@ static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, Time
     const string name = "grpc-lifecycle";
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     var token = deadline.Token;
-    var context = new ConfigurablePofContext();
     Task<GrpcConnection> Open(CancellationToken ct) => GrpcConnection.ConnectAsync(endpoint, init, timeout, ct);
-    await using var session = new GrpcSession(await Open(token), context, Open);
+    await using var session = await GrpcProvider.OpenSessionAsync(Open, token);
     var first = await session.AcquireAsync(name, token);
-    var cache = new GrpcCache(session, context, name, first);
+    var cache = session.CreateCache(name, first);
     Check(await cache.IsReadyAsync(token) && cache.IsDestroyed == false, "Expected a ready gRPC cache");
     CacheFactory.DestroyCache(CacheFactory.GetCache(name));
     while (cache.IsDestroyed != true)
@@ -360,7 +362,7 @@ static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, Time
     }
     await cache.DisposeAsync();
     var next = await session.AcquireAsync(name, token);
-    var replacement = new GrpcCache(session, context, name, next);
+    var replacement = session.CreateCache(name, next);
     Check(next.Id != first.Id && await replacement.IsReadyAsync(token), "Reused a destroyed proxy");
     await replacement.DisposeAsync();
     Console.WriteLine("Verified gRPC readiness, destruction and reacquisition.");

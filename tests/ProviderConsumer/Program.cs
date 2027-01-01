@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using System.Reflection;
+using ProviderConsumer;
 using Oracle.Coherence.Client;
 #if EXTEND || BOTH
 using Oracle.Coherence.Client.Extend;
@@ -43,10 +44,15 @@ await using var grpc = await Coherence.CreateBuilder().UseGrpc(new Uri(args[1]))
 #if BOTH
 await RoundTripAsync(extend, grpc);
 await RoundTripAsync(grpc, extend);
+await Stock.VerifyAsync(extend, grpc);
+await Stock.VerifyAsync(grpc, extend);
+Console.WriteLine("Verified a packaged processor, listener, query and aggregate in both directions.");
 #elif EXTEND
 await RoundTripAsync(extend, extend);
 #elif GRPC
 await RoundTripAsync(grpc, grpc);
+await Stock.VerifyAsync(grpc, grpc);
+await StandaloneParcel.VerifyAsync(new Uri(args[1]), args[2], args[3]);
 #endif
 
 // The same application method must compile and work with either provider alone.

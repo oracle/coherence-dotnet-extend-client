@@ -119,4 +119,4 @@ Strings default to standard UTF-8. When matching keys written by a Java peer usi
 
 ## Current limits
 
-Model properties can be scalars, object arrays, lists or registered objects. An evolvable model can also preserve unread wire data such as uniform arrays, maps and dates without materializing them. The codec limits nesting to 64 levels and rejects unknown wire tags. Both network providers still use the classic codec and its existing model contracts. Use the generator's default mode for those providers.
+Model properties can be scalars, object arrays, lists or registered objects. An evolvable model can also preserve unread wire data such as uniform arrays, maps and dates without materializing them. The codec limits nesting to 64 levels and rejects unknown wire tags. The gRPC provider uses this codec by default. Pass a built context through `GrpcOptions.PofContext`. For classic Extend or explicitly configured gRPC XML models, use the generator’s default classic mode.
