@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2027, Oracle and/or its affiliates.
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+-->
+<cache-config xmlns="http://schemas.tangosol.com/cache">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>*</cache-name>
+      <scheme-name>orders</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <remote-cache-scheme>
+      <scheme-name>orders</scheme-name>
+      <service-name>OrdersClient</service-name>
+      <cluster-name>DotNetTest</cluster-name>
+      <scope-name>Orders</scope-name>
+      <proxy-service-name>ScopedProxy</proxy-service-name>
+      <initiator-config>
+        <tcp-initiator>
+          <name-service-addresses>
+            <socket-address>
+              <address>127.0.0.1</address>
+              <port>7574</port>
+            </socket-address>
+          </name-service-addresses>
+        </tcp-initiator>
+        <outgoing-message-handler>
+          <request-timeout>10s</request-timeout>
+        </outgoing-message-handler>
+        <connect-timeout>10s</connect-timeout>
+      </initiator-config>
+    </remote-cache-scheme>
+  </caching-schemes>
+</cache-config>

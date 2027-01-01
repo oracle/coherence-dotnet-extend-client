@@ -1,0 +1,81 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+namespace Oracle.Coherence.Client;
+
+/// <summary>Bootstrap for independent Coherence client sessions.</summary>
+public static class Coherence
+{
+    /// <summary>Start configuring a new session, with no implicit transport.</summary>
+    public static CoherenceBuilder CreateBuilder() => new();
+}
+
+/// <summary>Configures a session using a single provider.</summary>
+public sealed class CoherenceBuilder
+{
+    private Func<CancellationToken, Task<ISessionTransport>>? _connect;
+
+    internal CoherenceBuilder() { }
+
+    internal CoherenceBuilder UseProvider(Func<CancellationToken, Task<ISessionTransport>> connect)
+    {
+        if (Interlocked.CompareExchange(ref _connect, connect, null) is not null)
+        {
+            throw new InvalidOperationException("A transport provider has already been selected.");
+        }
+        return this;
+    }
+
+    /// <summary>Open an independently owned session using the selected provider.</summary>
+    /// <remarks>Providers may defer network connections until a named resource is acquired.</remarks>
+    public async Task<ICoherenceSession> ConnectAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var connect = _connect ?? throw new InvalidOperationException("Select a transport provider before connecting.");
+        return new CoherenceSession(await connect(cancellationToken).ConfigureAwait(false));
+    }
+}
+
+/// <summary>Access to named resources sharing one transport and configuration.</summary>
+public interface ICoherenceSession : IAsyncDisposable
+{
+    /// <summary>Acquire or reuse a typed handle. Release it before changing its types.</summary>
+    Task<INamedCache<TKey, TValue>> GetCacheAsync<TKey, TValue>(
+        string name, CancellationToken cancellationToken = default) where TKey : notnull;
+}
+
+/// <summary>A cache entry, distinguishing a missing mapping from a stored null or default.</summary>
+/// <param name="Found">Whether the mapping exists.</param>
+/// <param name="Value">The stored value, or the default for a missing mapping.</param>
+public readonly record struct CacheValue<T>(bool Found, T? Value);
+
+/// <summary>A typed cache handle owned by a session.</summary>
+/// <remarks>Disposing a handle releases it without removing server data.</remarks>
+public interface INamedCache<TKey, TValue> : IAsyncDisposable where TKey : notnull
+{
+    /// <summary>The configured cache name.</summary>
+    string Name { get; }
+
+    /// <summary>Read presence and value together in a single request.</summary>
+    Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default);
+
+    /// <summary>Insert or overwrite a mapping using the cache's default expiry.</summary>
+    Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default);
+
+    /// <summary>Remove the mapping, if present.</summary>
+    Task RemoveAsync(TKey key, CancellationToken cancellationToken = default);
+
+    /// <summary>Release this shared handle without destroying the cache.</summary>
+    Task ReleaseAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>The client lost confirmation of a dispatched mutation. Its effect is unknown.</summary>
+/// <remarks>Reconcile the outcome before deciding whether to issue another write.</remarks>
+public sealed class UncertainMutationException : Exception
+{
+    internal UncertainMutationException(string cache, Exception cause)
+        : base($"The server may have applied the mutation on cache '{cache}'.", cause) { }
+}

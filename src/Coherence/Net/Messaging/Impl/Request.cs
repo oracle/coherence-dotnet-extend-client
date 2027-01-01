@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
@@ -384,8 +385,6 @@ namespace Tangosol.Net.Messaging.Impl
                 }
                 set
                 {
-                    Debug.Assert(!IsClosed && value != null && Response == null);
-
                     Channel channel;
                     using (BlockingLock l = BlockingLock.Lock(this))
                     {
@@ -397,6 +396,7 @@ namespace Tangosol.Net.Messaging.Impl
                         {
                             channel = Channel;
 
+                            Debug.Assert(value != null && m_response == null);
                             m_response = value;
                             OnCompletion();
                         }
@@ -480,6 +480,17 @@ namespace Tangosol.Net.Messaging.Impl
             /// </param>
             public virtual void Cancel(Exception e)
             {
+                Cancel(e, false);
+            }
+
+            // Registration alone doesn't imply that a mutation could have reached the peer.
+            internal bool DispatchStarted { get; set; }
+
+            // A negative reply is different from a connection loss with no reply.
+            internal bool HasFailureResponse { get; private set; }
+
+            internal void Cancel(Exception e, bool hasFailureResponse)
+            {
                 if (e == null)
                 {
                     e = new Exception("request was canceled");
@@ -496,6 +507,7 @@ namespace Tangosol.Net.Messaging.Impl
                     {
                         channel = Channel;
 
+                        HasFailureResponse = hasFailureResponse;
                         Exception = e;
                         OnCompletion();
                     }
@@ -664,6 +676,44 @@ namespace Tangosol.Net.Messaging.Impl
             {
                 IsClosed = true;
                 Monitor.PulseAll(this);
+                m_completion?.TrySetResult();
+            }
+
+            /// <summary>
+            /// Wait without parking a thread. The status lock arbitrates the result even
+            /// if the reply arrived before Send returned or while cancellation ran.
+            /// </summary>
+            internal async Task<IResponse> WaitForResponseAsync(CancellationToken cancellationToken)
+            {
+                Task completed;
+                using (BlockingLock l = BlockingLock.Lock(this))
+                {
+                    if (IsClosed)
+                    {
+                        return Response;
+                    }
+                    m_completion ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    completed = m_completion.Task;
+                }
+
+                long millis = DefaultTimeoutMillis;
+                TimeSpan timeout = millis is > 0 and <= int.MaxValue
+                    ? TimeSpan.FromMilliseconds(millis)
+                    : Timeout.InfiniteTimeSpan;
+                try
+                {
+                    await completed.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    Cancel(new RequestTimeoutException($"Request timed out after {millis} ms."));
+                }
+                catch (OperationCanceledException e)
+                {
+                    Cancel(e);
+                }
+
+                return Response;
             }
 
             #endregion
@@ -707,6 +757,9 @@ namespace Tangosol.Net.Messaging.Impl
             /// The Response sent by the peer.
             /// </summary>
             private volatile IResponse m_response;
+
+            // Synchronous callers never allocate a task.
+            private TaskCompletionSource m_completion;
 
             #endregion
         }

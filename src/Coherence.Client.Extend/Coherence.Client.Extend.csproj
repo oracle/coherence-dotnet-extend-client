@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Client.props" />
+  <PropertyGroup>
+    <Description>Extend provider for Oracle Coherence typed sessions.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Coherence.Client/Coherence.Client.csproj" />
+    <ProjectReference Include="../Coherence/Coherence.csproj" />
+  </ItemGroup>
+</Project>

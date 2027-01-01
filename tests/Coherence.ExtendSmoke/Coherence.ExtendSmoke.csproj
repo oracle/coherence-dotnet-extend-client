@@ -1,11 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <UseAppHost>false</UseAppHost>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Coherence/Coherence.csproj" />
+    <None Update="coherence-cache-config.xml" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Condition="'$(ClientVersion)' == ''" Include="../../src/Coherence.Client.Extend/Coherence.Client.Extend.csproj" />
+    <PackageReference Condition="'$(ClientVersion)' != ''" Include="Coherence.Client.Extend" Version="[$(ClientVersion)]" />
   </ItemGroup>
 </Project>
