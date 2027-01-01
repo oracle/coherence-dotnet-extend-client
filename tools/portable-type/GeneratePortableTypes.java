@@ -64,6 +64,11 @@ public final class GeneratePortableTypes {
         return name;
     }
 
+    private static boolean isRoot(Class<?> type) {
+        // Records extend java.lang.Record, which has no portable state.
+        return type.getSuperclass() == Object.class || type.isRecord();
+    }
+
     private void collect(Class<?> type) {
         if (fields.containsKey(type)) {
             return;
@@ -79,7 +84,7 @@ public final class GeneratePortableTypes {
         }
         var properties = new ArrayList<Property>();
         fields.put(type, properties);
-        if (type.getSuperclass() != Object.class) {
+        if (!isRoot(type)) {
             collect(type.getSuperclass());
         }
         var members = new HashSet<>(List.of("GetEvolvable", "GetEvolvableHolder", "ReadExternal", "WriteExternal"));
@@ -126,7 +131,7 @@ public final class GeneratePortableTypes {
     private void emit(StringBuilder source, Class<?> type) {
         var metadata = type.getDeclaredAnnotation(PortableType.class);
         int id = metadata.id();
-        boolean root = type.getSuperclass() == Object.class;
+        boolean root = isRoot(type);
         String modifier = root ? "virtual" : "override";
         String parent = root ? "IPortableObject, IEvolvableObject" : "@" + type.getSuperclass().getSimpleName();
         source.append("\n[PortableType(%d, %d)]\npublic partial class @%s : %s\n{\n"

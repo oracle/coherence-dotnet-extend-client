@@ -14,5 +14,5 @@ import com.tangosol.io.pof.schema.annotation.PortableType;
 public class Parcel extends Tracked {
     @Portable(since = 2) public int weight;
     @Portable public boolean insured;
-    @Portable(since = 5) public String destination;
+    @Portable(since = 5) public Destination destination;
 }

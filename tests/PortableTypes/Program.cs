@@ -55,7 +55,8 @@ internal static class Program
         INamedCache<string, Older.Parcel> older, string key, Older.Parcel parcel)
     {
         await using var newSession = await Coherence.CreateBuilder()
-            .UseExtend(config, o => o.RegisterPortableType<Newer.Parcel>()).ConnectAsync();
+            .UseExtend(config, o => o.RegisterPortableType<Newer.Parcel>()
+                .RegisterPortableType<Newer.Destination>()).ConnectAsync();
         var newer = await newSession.GetCacheAsync<string, Newer.Parcel>(name);
 
         // A freshly created old model has no Tracked level or later fields.
@@ -71,7 +72,7 @@ internal static class Program
         await older.PutAsync(key, parcel);
         var visible = (await newer.GetAsync(key)).Value;
         if (visible is null || visible.Name != "updated" || visible.Tracking != "AB-42"
-            || visible.Destination != "Zürich" || visible.Department != "engineering")
+            || visible.Destination?.City != "Zürich" || visible.Department != "engineering")
         {
             throw new InvalidDataException("Lost future data on a known or unknown hierarchy level.");
         }

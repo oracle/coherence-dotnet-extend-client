@@ -36,7 +36,7 @@ Keep the Java hierarchy and IDs authoritative. Add fields in a new version with 
 
 ## Scope and verification
 
-The first generator supports standard instrumented `@PortableType` classes with `@Portable` fields for Java primitives, primitive arrays, strings and other supported portable classes. Java bytes map to C# `byte` to preserve their bits. Generated properties use capitalized backing field names. The generator rejects uninstrumented input, nonstandard serializers, unsupported field mappings, missing indexes and duplicate type IDs or class names. Collections, maps, dates, enums, boxed scalar types, custom serializers and cyclic object graphs need separate handling. Use a manual serializer or model for these.
+The first generator supports standard instrumented `@PortableType` classes and Java records with `@Portable` fields for Java primitives, primitive arrays, strings and other supported portable classes. Java bytes map to C# `byte` to preserve their bits. Generated properties use capitalized backing field names. Java records generate mutable partial classes so each instance can keep its unread POF data. The generator rejects uninstrumented input, nonstandard serializers, unsupported field mappings, missing indexes and duplicate type IDs or class names. Collections, maps, dates, enums, boxed scalar types, custom serializers and cyclic object graphs need separate handling. Use a manual serializer or model for these.
 
 With the [two-member fixture](../../tests/test-server/README.md) running on CE 27.01-SNAPSHOT and its Maven classpath in `tests/test-server/target/fixture-classpath.txt`, run
 
@@ -44,4 +44,4 @@ With the [two-member fixture](../../tests/test-server/README.md) running on CE 2
 bash tests/scripts/test-portable-types.sh
 ```
 
-The [test](../../tests/PortableTypes/Program.cs) compiles and instruments two generations of a Java hierarchy. The older model has two classes. The newer one adds a middle class and evolves the base and leaf independently. Java writes a parcel, then two .NET sessions use different generated models for the same cache. Java reads the .NET result and verifies the updates and retained fields. Both .NET 10 and 11 run this exercise in the Linux mainline job.
+The [test](../../tests/PortableTypes/Program.cs) compiles and instruments two generations of a Java hierarchy. The older model has two classes. The newer one adds a middle class and evolves the base and leaf independently. The leaf includes a reference to a Java record unknown to the old model. Java writes a parcel, then two .NET sessions use different generated models for the same cache. Java reads the .NET result and verifies the updates and retained fields. Both .NET 10 and 11 run this exercise in the Linux mainline job.
