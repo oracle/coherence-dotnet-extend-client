@@ -7,7 +7,8 @@
 namespace Oracle.Coherence.Pof;
 
 /// <summary>Remove only consumed properties. Unread indexes, including gaps, survive editing.</summary>
-internal sealed class PropertyReader(PofContext context, PofProperties properties, int depth) : IPofReader
+internal sealed class PropertyReader(PofContext context, PofProperties properties, int depth,
+    List<IPortableObject>? references) : IPofReader
 {
     private int _lastIndex = -1;
 
@@ -28,7 +29,7 @@ internal sealed class PropertyReader(PofContext context, PofProperties propertie
         {
             return null;
         }
-        var value = context.ReadValue(raw, depth + 1);
+        var value = context.ReadValue(raw, depth + 1, references);
         properties.Fields.Remove(index);
         return value;
     }

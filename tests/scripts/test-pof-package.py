@@ -65,7 +65,7 @@ def main():
             raise RuntimeError(f"Unexpected package dependencies: {list(assets['libraries'])}")
 
         vectors = work / "java.txt"
-        run("javac", "-proc:none", "-cp", jars, "-d", work, app / "PofVectors.java", app / "PofModels.java")
+        run("javac", "-proc:none", "-cp", jars, "-d", work, *sorted(app.glob("*.java")))
         java = ("java", "-cp", str(work) + os.pathsep + jars, "PofVectors")
         run(*java, "write", vectors)
         results = []
