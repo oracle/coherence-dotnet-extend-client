@@ -138,12 +138,13 @@ public class ConnectionFaultTests
             await handshake.WaitAsync(Limit);
             var queued = session.GetCacheAsync<string, string>(Name);
             var dispose = session.DisposeAsync().AsTask();
+            var concurrentDispose = session.DisposeAsync().AsTask();
             await Check.ThatAsync(() => opening.WaitAsync(TimeSpan.FromSeconds(3)),
                 Throws.InstanceOf<OperationCanceledException>());
             await Check.ThatAsync(() => queued.WaitAsync(TimeSpan.FromSeconds(3)),
                 Throws.InstanceOf<OperationCanceledException>());
             link.Resume();
-            await dispose.WaitAsync(Limit);
+            await Task.WhenAll(dispose, concurrentDispose).WaitAsync(Limit);
             await Check.ThatAsync(() => session.GetCacheAsync<string, string>(Name),
                 Throws.TypeOf<ObjectDisposedException>());
         }

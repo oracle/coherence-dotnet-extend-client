@@ -30,7 +30,8 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
             ObjectDisposedException.ThrowIf(_closed, this);
             if (_endpoint.IsCompleted && (!_endpoint.IsCompletedSuccessfully || !_endpoint.Result.Channel.IsOpen))
             {
-                _endpoint = Task.Run(() => new Endpoint(reconnect()));
+                // Each caller cancels its own wait, never the shared reconnect.
+                _endpoint = Task.Run(() => new Endpoint(reconnect()), CancellationToken.None);
             }
             return _endpoint.WaitAsync(token);
         }

@@ -25,6 +25,8 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly Dictionary<string, CacheHandle> _caches = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly Lock _disposeGate = new();
+    private Task? _disposal;
     private volatile bool _disposed;
 
     public async Task<INamedCache<TKey, TValue>> GetCacheAsync<TKey, TValue>(
@@ -77,17 +79,20 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        _shutdown.Cancel();
-        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        lock (_disposeGate)
+        {
+            return new(_disposal ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        await _shutdown.CancelAsync().ConfigureAwait(false);
+        await _lifecycle.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            if (_disposed)
-            {
-                return;
-            }
-
             _disposed = true;
             try
             {
@@ -102,6 +107,7 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
         finally
         {
             _lifecycle.Release();
+            _shutdown.Dispose();
         }
     }
 
@@ -135,7 +141,7 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     private sealed class NamedCache<TKey, TValue>(CoherenceSession session, string name, ICacheTransport cache)
         : CacheHandle(session, name, cache), INamedCache<TKey, TValue> where TKey : notnull
     {
-        public async Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken)
+        public async Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);
             var entry = await ActiveCache.GetAsync(key, cancellationToken).ConfigureAwait(false);
@@ -155,13 +161,13 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
                 $"Cache '{Name}' returned {entry.Value?.GetType().FullName ?? "null"} for {typeof(TValue).FullName}.");
         }
 
-        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken)
+        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);
             return ActiveCache.PutAsync(key, value, cancellationToken);
         }
 
-        public Task RemoveAsync(TKey key, CancellationToken cancellationToken)
+        public Task RemoveAsync(TKey key, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);
             return ActiveCache.RemoveAsync(key, cancellationToken);

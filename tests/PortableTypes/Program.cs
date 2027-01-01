@@ -34,35 +34,14 @@ internal static class Program
         // depend on which one connects or first serializes an object.
         await using var oldSession = await Coherence.CreateBuilder()
             .UseExtend(args[2], o => o.RegisterPortableType<Older.Parcel>()).ConnectAsync();
-        await using var newSession = await Coherence.CreateBuilder()
-            .UseExtend(args[2], o => o.RegisterPortableType<Newer.Parcel>()).ConnectAsync();
         const string name = "dist-portable-models";
         var older = await oldSession.GetCacheAsync<string, Older.Parcel>(name);
-        var newer = await newSession.GetCacheAsync<string, Newer.Parcel>(name);
         string key = Guid.NewGuid().ToString();
         try
         {
-            // A freshly created old model has no Tracked level or later fields.
-            await older.PutAsync(key, new Older.Parcel { Name = "old", Weight = 7 });
-            var upgraded = (await newer.GetAsync(key)).Value!;
-            if (upgraded.Name != "old" || upgraded.Weight != 7 || upgraded.Tracking != null
-                || upgraded.Department != null || upgraded.Destination != null)
-            {
-                throw new InvalidDataException("Missing levels or fields must read as defaults.");
-            }
-
-            parcel.Name = "updated";
-            await older.PutAsync(key, parcel);
-            var visible = (await newer.GetAsync(key)).Value!;
-            if (visible.Name != "updated" || visible.Tracking != "AB-42"
-                || visible.Destination != "Zürich" || visible.Department != "engineering")
-            {
-                throw new InvalidDataException("Lost future data on a known or unknown hierarchy level.");
-            }
-            visible.Weight = 29;
-            await newer.PutAsync(key, visible);
-            await newSession.DisposeAsync();
-            var result = (await older.GetAsync(key)).Value!;
+            await UpdateInNewSession(args[2], name, older, key, parcel);
+            var result = (await older.GetAsync(key)).Value
+                ?? throw new InvalidDataException("The newer session lost the parcel.");
             using var output = new DataWriter(File.Create(args[1]));
             context.Serialize(output, result);
         }
@@ -70,5 +49,33 @@ internal static class Program
         {
             await older.RemoveAsync(key);
         }
+    }
+
+    private static async Task UpdateInNewSession(string config, string name,
+        INamedCache<string, Older.Parcel> older, string key, Older.Parcel parcel)
+    {
+        await using var newSession = await Coherence.CreateBuilder()
+            .UseExtend(config, o => o.RegisterPortableType<Newer.Parcel>()).ConnectAsync();
+        var newer = await newSession.GetCacheAsync<string, Newer.Parcel>(name);
+
+        // A freshly created old model has no Tracked level or later fields.
+        await older.PutAsync(key, new Older.Parcel { Name = "old", Weight = 7 });
+        var upgraded = (await newer.GetAsync(key)).Value;
+        if (upgraded is null || upgraded.Name != "old" || upgraded.Weight != 7 || upgraded.Tracking != null
+            || upgraded.Department != null || upgraded.Destination != null)
+        {
+            throw new InvalidDataException("Missing levels or fields must read as defaults.");
+        }
+
+        parcel.Name = "updated";
+        await older.PutAsync(key, parcel);
+        var visible = (await newer.GetAsync(key)).Value;
+        if (visible is null || visible.Name != "updated" || visible.Tracking != "AB-42"
+            || visible.Destination != "Zürich" || visible.Department != "engineering")
+        {
+            throw new InvalidDataException("Lost future data on a known or unknown hierarchy level.");
+        }
+        visible.Weight = 29;
+        await newer.PutAsync(key, visible);
     }
 }
