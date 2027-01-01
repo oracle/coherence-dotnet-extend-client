@@ -7,6 +7,7 @@
     <Compile Include="../Shared/ConditionalMutation.cs" Link="ConditionalMutation.cs" />
     <Compile Include="../Shared/CacheAggregators.cs" Link="CacheAggregators.cs" />
     <Compile Include="../Shared/CacheQueries.cs" Link="CacheQueries.cs" />
+    <Compile Include="../Shared/CacheProcessors.cs" Link="CacheProcessors.cs" />
     <None Remove="../../assets/nuget-client-readme.md" />
     <Content Include="README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Coherence.Client/Coherence.Client.csproj" />

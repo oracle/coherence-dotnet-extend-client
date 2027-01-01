@@ -7,6 +7,7 @@
 using System.Collections;
 
 using Oracle.Coherence.Client.Processing;
+using Tangosol.Net.Cache;
 using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
@@ -20,7 +21,7 @@ using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRe
 namespace Oracle.Coherence.Client.Extend;
 
 internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
-    : ICacheTransport
+    : ICacheTransport, IProcessorTransport
 {
     private readonly Lock _gate = new();
     private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
@@ -266,19 +267,27 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
-        CacheValue<object?> replacement, CancellationToken token)
+    public Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token) =>
+        InvokeCoreAsync(key, ConditionalMutation.Create(expected, replacement), true, ConditionalMutation.Applied, token);
+
+    public Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition,
+        CancellationToken token) =>
+        InvokeCoreAsync(key, CacheProcessors.Create(definition), definition.Mutates, CacheProcessors.Read<TResult>, token);
+
+    private async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+        Func<object?, TResult> read, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
         var request = (InvokeRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeRequest.TYPE_ID);
         request.Key = endpoint.Cache.KeyToBinaryConverter.Convert(key);
-        request.Processor = ConditionalMutation.Create(expected, replacement);
-        var result = await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+        request.Processor = processor;
+        var result = await SendAsync(endpoint, request, mutation, token).ConfigureAwait(false);
         try
         {
-            return ConditionalMutation.Applied(endpoint.Cache.FromBinaryConverter.Convert(result));
+            return read(endpoint.Cache.FromBinaryConverter.Convert(result));
         }
-        catch (Exception error)
+        catch (Exception error) when (mutation)
         {
             throw new UncertainMutationException(endpoint.Cache.CacheName, error);
         }

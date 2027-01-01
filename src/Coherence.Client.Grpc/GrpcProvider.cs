@@ -9,6 +9,7 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Grpc.Protocol;
 using Oracle.Coherence.Client.Processing;
+using Tangosol.Net.Cache;
 using Tangosol.Util;
 using Tangosol.Util.Filter;
 using Tangosol.IO.Pof;
@@ -163,7 +164,7 @@ internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
 }
 
 internal sealed partial class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
-    : ICacheTransport
+    : ICacheTransport, IProcessorTransport
 {
     private GrpcSession.Binding _binding = first;
 
@@ -334,28 +335,36 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         return SendAsync(NamedCacheRequestType.Put, request, token, name);
     }
 
-    public async Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
-        CacheValue<object?> replacement, CancellationToken token)
+    public Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
+        CacheValue<object?> replacement, CancellationToken token) =>
+        InvokeCoreAsync(key, ConditionalMutation.Create(expected, replacement), true, ConditionalMutation.Applied, token);
+
+    public Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition,
+        CancellationToken token) =>
+        InvokeCoreAsync(key, CacheProcessors.Create(definition), definition.Mutates, CacheProcessors.Read<TResult>, token);
+
+    private async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+        Func<object?, TResult> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var encoded = Encode(key);
         var request = new ExecuteRequest
         {
-            Agent = Encode(ConditionalMutation.Create(expected, replacement)),
+            Agent = Encode(processor),
             Keys = new KeysOrFilter { Key = encoded }
         };
-        var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, name).ConfigureAwait(false);
+        var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, mutation ? name : null).ConfigureAwait(false);
         try
         {
             var entry = response.Message.Unpack<BinaryKeyAndValue>();
             if (entry.Key != encoded)
             {
-                throw new InvalidDataException("Mismatched conditional mutation response key.");
+                throw new InvalidDataException("Mismatched processor response key.");
             }
-            return ConditionalMutation.Applied(entry.Value.IsEmpty ? null :
+            return read(entry.Value.IsEmpty ? null :
                 SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
         }
-        catch (Exception error)
+        catch (Exception error) when (mutation)
         {
             throw new UncertainMutationException(name, error);
         }

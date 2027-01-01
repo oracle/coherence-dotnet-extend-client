@@ -220,9 +220,10 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     }
 
     private sealed class NamedCache<TKey, TValue>(CoherenceSession session, string name, ICacheTransport cache)
-        : CacheHandle(session, name, cache), INamedCache<TKey, TValue>, IQueryTarget where TKey : notnull
+        : CacheHandle(session, name, cache), INamedCache<TKey, TValue>, IQueryTarget, IProcessorTarget where TKey : notnull
     {
         IQueryTransport? IQueryTarget.QueryTransport => ActiveCache as IQueryTransport;
+        IProcessorTransport? IProcessorTarget.ProcessorTransport => ActiveCache as IProcessorTransport;
 
         public async Task<IContinuousAggregator<TResult>> RegisterContinuousAggregationAsync<TResult>(
             ContinuousAggregation<TResult> definition, CancellationToken cancellationToken = default)
