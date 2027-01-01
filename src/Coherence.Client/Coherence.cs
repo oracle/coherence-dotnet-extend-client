@@ -71,6 +71,17 @@ public interface INamedCache<TKey, TValue> : IAsyncDisposable where TKey : notnu
     /// </summary>
     bool? IsDestroyed { get; }
 
+    /// <summary>Remove every mapping, preserving normal entry removal notifications.</summary>
+    Task ClearAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Remove every mapping without per-entry removal notifications.</summary>
+    Task TruncateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Destroy the named cache and its data across the cluster.</summary>
+    /// <remarks>Requires a live binding. After success or an uncertain outcome, release this
+    /// handle before reacquiring the cache. Coordinate destruction with all other clients.</remarks>
+    Task DestroyAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Ask the server whether the cache is ready to service requests.</summary>
     /// <exception cref="NotSupportedException">The provider or proxy lacks readiness support.</exception>
     Task<bool> IsReadyAsync(CancellationToken cancellationToken = default);

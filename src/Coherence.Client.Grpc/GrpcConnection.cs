@@ -118,6 +118,19 @@ internal sealed class GrpcConnection : IAsyncDisposable
         }
     }
 
+    // Never reuse a destroyed or potentially destroyed ID, even if the
+    // server's destruction event hasn't arrived yet.
+    internal void ForgetCache(string name, int id)
+    {
+        lock (_gate)
+        {
+            if (_ids.TryGetValue(name, out var opening) && opening.IsCompletedSuccessfully && opening.Result == id)
+            {
+                _ids.Remove(name);
+            }
+        }
+    }
+
     internal Task<int> EnsureAsync(string name, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

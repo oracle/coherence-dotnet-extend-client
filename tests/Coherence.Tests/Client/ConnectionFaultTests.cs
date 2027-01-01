@@ -278,7 +278,7 @@ public class ConnectionFaultTests
     }
 
     /// <summary>Loopback bridge to the fixture's unfiltered POF proxy. No frame parsing.</summary>
-    private sealed class TestLink : IAsyncDisposable
+    internal sealed class TestLink : IAsyncDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();

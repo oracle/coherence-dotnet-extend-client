@@ -17,6 +17,8 @@ internal interface ISessionTransport : IAsyncDisposable
 internal interface ICacheTransport : IAsyncDisposable
 {
     bool? IsDestroyed => null;
+    Task ClearAsync(bool truncate, CancellationToken token);
+    Task DestroyAsync(CancellationToken token);
     Task<bool> IsReadyAsync(CancellationToken token) =>
         token.IsCancellationRequested
             ? Task.FromCanceled<bool>(token)
@@ -136,7 +138,57 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
 
         public bool IsReleased => _released || owner._disposed;
 
-        public bool? IsDestroyed => cache.IsDestroyed;
+        private enum Destruction { None, Pending, Confirmed, Uncertain }
+        private volatile Destruction _destruction;
+
+        public bool? IsDestroyed => _destruction switch
+        {
+            Destruction.Confirmed => true,
+            Destruction.Uncertain when cache.IsDestroyed != true => null,
+            _ => cache.IsDestroyed
+        };
+
+        public Task ClearAsync(CancellationToken cancellationToken = default) =>
+            ActiveCache.ClearAsync(false, cancellationToken);
+
+        public Task TruncateAsync(CancellationToken cancellationToken = default) =>
+            ActiveCache.ClearAsync(true, cancellationToken);
+
+        public async Task DestroyAsync(CancellationToken cancellationToken = default)
+        {
+            // Extend destroys by name. Never allow release and reacquisition to
+            // replace this handle between checking ownership and sending the request.
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, owner._shutdown.Token);
+            await owner._lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var target = ActiveCache;
+                if (target.IsDestroyed != false)
+                {
+                    throw new InvalidOperationException("Destroy requires a live cache. Release and reacquire the handle.");
+                }
+                _destruction = Destruction.Pending;
+                try
+                {
+                    await target.DestroyAsync(linked.Token).ConfigureAwait(false);
+                    _destruction = Destruction.Confirmed;
+                }
+                catch (UncertainMutationException)
+                {
+                    _destruction = Destruction.Uncertain;
+                    throw;
+                }
+                catch
+                {
+                    _destruction = Destruction.None;
+                    throw;
+                }
+            }
+            finally
+            {
+                owner._lifecycle.Release();
+            }
+        }
 
         public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) =>
             ActiveCache.IsReadyAsync(cancellationToken);
@@ -146,6 +198,10 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
             get
             {
                 ObjectDisposedException.ThrowIf(IsReleased, this);
+                if (_destruction != Destruction.None)
+                {
+                    throw new InvalidOperationException("Destroy was requested. Release this handle before reacquiring it.");
+                }
                 return cache;
             }
         }

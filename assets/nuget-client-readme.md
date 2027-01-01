@@ -86,6 +86,18 @@ The following properties read local state without connecting to a server.
 
 If the proxy reports destruction, operations on that handle throw `InvalidOperationException`. To allow creation of a new cache with the same name, explicitly release the old handle and call `GetCacheAsync` again.
 
+## Clearing, truncating and destroying a cache
+
+Both providers support three explicit cluster-wide operations. Use them only when you own the data and have coordinated with other clients.
+
+| Method | Effect |
+| --- | --- |
+| `ClearAsync()` | Remove all entries with normal removal notifications. |
+| `TruncateAsync()` | Empty the cache without per-entry removal notifications. Extend requires NamedCache v6 or later. |
+| `DestroyAsync()` | Destroy the cache and invalidate all handles to it. Release your handle before opening a replacement. |
+
+Destroy requires a live cache binding and never reconnects to find another one. Extend addresses destruction by name on the current CacheService connection. Callers must prevent other sessions from destroying and recreating that name concurrently. A confirmed destroy sets `IsDestroyed` to true. A lost confirmation after dispatch raises `UncertainMutationException` for all three methods. Reconcile the outcome before retrying. After an uncertain destroy, the handle refuses further operations even if no destruction event has arrived.
+
 ## Continuous aggregation
 
 Import `Oracle.Coherence.Client.Processing` to register a count or a 64-bit sum of numeric values on a typed cache. Use the following pattern when the application owns the registration.

@@ -177,6 +177,38 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
         }
     }
 
+    public async Task ClearAsync(bool truncate, CancellationToken token)
+    {
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var request = new NamedCacheRequest
+        {
+            Type = truncate ? NamedCacheRequestType.Truncate : NamedCacheRequestType.Clear,
+            CacheId = binding.Id
+        };
+        await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+    }
+
+    public async Task DestroyAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var binding = Volatile.Read(ref _binding);
+        if (!binding.Connection.IsOpen || binding.Connection.WasDestroyed(binding.Id))
+        {
+            throw new InvalidOperationException("Destroy requires a live cache ID.");
+        }
+        var request = new NamedCacheRequest { Type = NamedCacheRequestType.Destroy, CacheId = binding.Id };
+        try
+        {
+            await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+        }
+        catch (UncertainMutationException)
+        {
+            binding.Connection.ForgetCache(name, binding.Id);
+            throw;
+        }
+        binding.Connection.ForgetCache(name, binding.Id);
+    }
+
     public async Task<bool> IsReadyAsync(CancellationToken token)
     {
         var response = await SendAsync(NamedCacheRequestType.IsReady, null, token).ConfigureAwait(false);

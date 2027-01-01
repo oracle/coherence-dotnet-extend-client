@@ -135,6 +135,8 @@ try
         await using (var grpc = await Coherence.CreateBuilder()
             .UseGrpc(endpoint, o => o.PofConfiguration = "tests/GrpcInterop/pof.xml").ConnectAsync())
         {
+            await CacheMaintenance.VerifyAsync(grpc, extend);
+            await CacheMaintenance.VerifyAsync(extend, grpc);
             await RoundTripParcel(extend, grpc, args[0], args[1]);
             await CheckBatchAsync(extend, grpc);
             await CheckBatchAsync(grpc, extend);

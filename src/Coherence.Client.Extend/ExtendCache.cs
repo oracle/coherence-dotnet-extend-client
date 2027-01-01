@@ -11,6 +11,7 @@ using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
 using Tangosol.Net.Messaging.Impl;
+using Tangosol.Net.Messaging.Impl.CacheService;
 using Tangosol.Net.Messaging.Impl.NamedCache;
 using Tangosol.Util;
 using Tangosol.Util.Aggregator;
@@ -88,6 +89,42 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
                 return !_closed && current is Channel { IsOpen: true, Closing: null } ? false : null;
             }
         }
+    }
+
+    public async Task ClearAsync(bool truncate, CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var request = (ClearRequest)endpoint.Channel.MessageFactory.CreateMessage(ClearRequest.TYPE_ID);
+        if (truncate && request.ImplVersion <= 5)
+        {
+            throw new NotSupportedException("Truncate requires NamedCache protocol version 6 or later.");
+        }
+        request.IsTruncate = truncate;
+        await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
+    }
+
+    public async Task DestroyAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Endpoint endpoint;
+        IChannel service;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            // The destroy request belongs to CacheService, not NamedCache.
+            // Never re-ensure by name or follow a replacement connection.
+            if (CurrentChannel is not Channel { IsOpen: true, Closing: null, ClosedByPeer: false } channel ||
+                _endpoint.Result.Cache.CacheService is not RemoteCacheService { Channel: { IsOpen: true } current } ||
+                !ReferenceEquals(current.Connection, channel.Connection))
+            {
+                throw new InvalidOperationException("Destroy requires a live cache and matching cache service.");
+            }
+            endpoint = _endpoint.Result;
+            service = current;
+        }
+        var request = (DestroyCacheRequest)service.MessageFactory.CreateMessage(DestroyCacheRequest.TYPE_ID);
+        request.CacheName = endpoint.Cache.CacheName;
+        await SendAsync(endpoint, request, true, token, service).ConfigureAwait(false);
     }
 
     public async Task<bool> IsReadyAsync(CancellationToken token)
@@ -264,12 +301,13 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
-    private static async Task<object?> SendAsync(Endpoint endpoint, IRequest request, bool mutation, CancellationToken token)
+    private static async Task<object?> SendAsync(Endpoint endpoint, IRequest request, bool mutation,
+        CancellationToken token, IChannel? service = null)
     {
         token.ThrowIfCancellationRequested();
         try
         {
-            var status = (Request.RequestStatus)endpoint.Channel.Send(request);
+            var status = (Request.RequestStatus)(service ?? endpoint.Channel).Send(request);
             var response = await status.WaitForResponseAsync(token).ConfigureAwait(false);
             return response.Result;
         }
