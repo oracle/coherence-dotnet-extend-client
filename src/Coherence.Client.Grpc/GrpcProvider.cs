@@ -335,6 +335,40 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         return SendAsync(NamedCacheRequestType.Put, request, token, name);
     }
 
+    public async Task<IReadOnlyDictionary<TKey, TResult>> InvokeAllAsync<TKey, TResult>(IReadOnlyCollection<TKey> keys,
+        ProcessorDefinition definition, CancellationToken token) where TKey : notnull
+    {
+        var batch = new ProcessorBatch<ByteString, TKey, TResult>(keys, key => Encode(key), token);
+        var encoded = new CollectionOfBytesValues();
+        encoded.Values.Add(batch.Keys);
+        var payload = new ExecuteRequest
+        {
+            Agent = Encode(CacheProcessors.CreateBatch(definition)),
+            Keys = new KeysOrFilter { Keys = encoded }
+        };
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.Invoke, CacheId = binding.Id, Message = Any.Pack(payload)
+        };
+        var replies = await binding.Connection.RequestBatchAsync(request, batch.Keys.Count, token,
+            definition.Mutates ? name : null).ConfigureAwait(false);
+        try
+        {
+            foreach (var reply in replies)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = Payload(reply, binding.Id, allowMissingId: true).Unpack<BinaryKeyAndValue>();
+                batch.Receive(row.Key, Decode(row.Value));
+            }
+            return batch.Complete();
+        }
+        catch (Exception error) when (definition.Mutates)
+        {
+            throw new UncertainMutationException(name, error);
+        }
+    }
+
     protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
         Func<object?, TResult> read, CancellationToken token)
     {

@@ -24,7 +24,9 @@ internal static class LostConfirmation
     public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name,
         Action<SslClientAuthenticationOptions> tls)
     {
-        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", CloseReconnect, "batch", "conditional", "processor" })
+        string[] faults = ["cancel", "deadline", "disconnect", "dispose", CloseReconnect,
+            "batch", "conditional", "processor", "processor-batch"];
+        foreach (string fault in faults)
         {
             await VerifyOneAsync(endpoint, classic, name, fault, tls);
         }
@@ -60,13 +62,15 @@ internal static class LostConfirmation
         Task CloseAsync() => closing ??= session.DisposeAsync().AsTask();
         try
         {
-            if (fault == "processor")
+            if (fault is "processor" or "processor-batch")
             {
                 var numbers = await session.GetCacheAsync<string, long>(name, token);
                 classic[key] = 40L;
                 using var cancellation = new CancellationTokenSource();
                 hold.SetResult();
-                var increment = numbers.InvokeAsync(key, Processors.Increment(2), cancellation.Token);
+                Task increment = fault == "processor-batch"
+                    ? numbers.InvokeAllAsync([key, key + "-missing"], Processors.Increment(2), cancellation.Token)
+                    : numbers.InvokeAsync(key, Processors.Increment(2), cancellation.Token);
                 while (!42L.Equals(classic[key]))
                 {
                     await Task.Delay(20, token);
@@ -79,7 +83,7 @@ internal static class LostConfirmation
                 }
                 catch (UncertainMutationException e) when (e.InnerException is OperationCanceledException)
                 {
-                    Console.WriteLine("Uncertain gRPC write after processor cancellation.");
+                    Console.WriteLine($"Uncertain gRPC write after {fault} cancellation.");
                 }
                 classic[key] = 50L;
                 resume.SetResult();
