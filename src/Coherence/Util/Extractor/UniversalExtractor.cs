@@ -205,11 +205,17 @@ namespace Tangosol.Util.Extractor
             {
                 return null;
             }
+            return BeanProperty(name) ?? (method ? null : name);
+        }
+
+        /// <summary>Canonical JavaBean property, shared with fragment key generation.</summary>
+        internal static string BeanProperty(string name)
+        {
             int prefix = name.StartsWith("get", StringComparison.Ordinal) ? 3 :
                          name.StartsWith("is", StringComparison.Ordinal) ? 2 : 0;
             return prefix > 0 && name.Length > prefix && char.IsUpper(name[prefix])
                 ? char.ToLowerInvariant(name[prefix]) + name[(prefix + 1)..]
-                : method ? null : name;
+                : null;
         }
 
         /// <summary>Map a Java member name to its usual CLR spelling.</summary>

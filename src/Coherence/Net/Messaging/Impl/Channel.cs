@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 using System;
 using System.Collections;
@@ -16,9 +16,11 @@ using System.Threading.Tasks;
 using Tangosol.IO;
 using Tangosol.IO.Pof;
 using Tangosol.Net.Impl;
+using Tangosol.Net.Messaging.Impl.NamedCache;
 using Tangosol.Util;
 using Tangosol.Util.Collections;
 using Tangosol.Util.Daemon.QueueProcessor.Service.Peer;
+using Tangosol.Util.Extractor;
 
 namespace Tangosol.Net.Messaging.Impl
 {
@@ -765,10 +767,12 @@ namespace Tangosol.Net.Messaging.Impl
                 if (message is IRequest)
                 {
                     IStatus status = ((IRequest) message).Status;
-                    if (status != null)
+                    if (e is UnsupportedMessageFeatureException && status is Request.RequestStatus rejected)
                     {
-                        status.Cancel(e);
+                        // A local feature rejection cannot be an uncertain write.
+                        rejected.DispatchStarted = false;
                     }
+                    status?.Cancel(e);
                 }
                 throw;
             }
@@ -1529,6 +1533,15 @@ namespace Tangosol.Net.Messaging.Impl
         /// </exception>
         public virtual int GetUserTypeIdentifier(object o)
         {
+            // The older CE line negotiating v10 has no fragment POF types.
+            // Check nested extractors here as well as direct projections,
+            // before the peer sends any part of the buffered request.
+            if (o is FragmentExtractor or ChainedFragmentExtractor or Fragment &&
+                MessageFactory is NamedCacheFactory { Version: < 11 } factory)
+            {
+                throw new UnsupportedMessageFeatureException(
+                    $"Fragment projection requires NamedCache protocol v11 or later. The proxy negotiated v{factory.Version}.");
+            }
             ISerializer serializer = Serializer;
             if (serializer is IPofContext)
             {

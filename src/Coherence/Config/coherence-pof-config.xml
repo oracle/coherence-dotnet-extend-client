@@ -538,6 +538,16 @@
       <class-name>Tangosol.Util.Extractor.UniversalUpdater, Coherence</class-name>
     </user-type>
 
+    <user-type>
+      <type-id>195</type-id>
+      <class-name>Tangosol.Util.Extractor.FragmentExtractor, Coherence</class-name>
+    </user-type>
+
+    <user-type>
+      <type-id>196</type-id>
+      <class-name>Tangosol.Util.Extractor.ChainedFragmentExtractor, Coherence</class-name>
+    </user-type>
+
     <!-- Tangosol.Util.Filter namespace (continued) (200-219) -->
 
     <user-type>
@@ -593,6 +603,11 @@
     <user-type>
       <type-id>263</type-id>
       <class-name>Tangosol.Util.SimpleQueryRecord+PartialResult+IndexLookupRecord, Coherence</class-name>
+    </user-type>
+
+    <user-type>
+      <type-id>265</type-id>
+      <class-name>Tangosol.Util.Fragment, Coherence</class-name>
     </user-type>
 
     <!-- Tangosol.Web package (300-306) -->

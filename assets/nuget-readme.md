@@ -50,6 +50,26 @@ var keys = cache.GetKeys(new PartitionedFilter(cities, partitions));
 
 Partition selection requires a remote partitioned cache. Local evaluation throws `NotSupportedException` because a value alone cannot determine its partition. These filters are available on classic Extend. The typed client and gRPC adapter do not yet expose them.
 
+### Projecting a fragment
+
+Use `Tangosol.Util.Extractor.FragmentExtractor` to return only selected values. For example, a customer has an address with a city and a state. This classic Extend query runs on Java and returns a `Tangosol.Util.Fragment`. The same projection can run directly on a CLR customer with `projection.Extract(customer)`.
+
+```csharp
+var projection = new FragmentExtractor(
+    new UniversalExtractor("name"),
+    new ChainedFragmentExtractor(new UniversalExtractor("address"),
+        new UniversalExtractor("getCity()"),
+        new UniversalExtractor("state")));
+var result = (Fragment) cache.Invoke(customerId, new ExtractorProcessor(projection));
+var address = result.GetFragment("address");
+var city = (string) address.Get("city");
+bool included = address.TryGetValue("state", out var state);
+```
+
+The nested fragment is keyed by its source property. JavaBean accessors such as `getCity()` use the canonical key `city`. Only unnamed extractors, including methods with arguments, consume positional keys such as `$0` and `$1`. A projected null still returns `true` from `TryGetValue`. Use `ToDictionary()` to copy the values and convert nested fragments recursively.
+
+Classic Extend requires NamedCache protocol v11 or later for remote fragment projections. This conservative check covers the tested CE lines. The 14.1.1.0.x line negotiates v10 and lacks the fragment POF types. The client throws `NotSupportedException` locally and keeps the channel open. A newer protocol permits the request but all participating servers still need the fragment types. Local projections work independently of the server. The typed client and gRPC adapter do not yet expose fragment queries.
+
 ### Additional Information
 
 * [Oracle Coherence CE Web Site](https://coherence.community/)
