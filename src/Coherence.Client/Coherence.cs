@@ -4,6 +4,8 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using Oracle.Coherence.Client.Processing;
+
 namespace Oracle.Coherence.Client;
 
 /// <summary>Bootstrap for independent Coherence client sessions.</summary>
@@ -72,6 +74,11 @@ public interface INamedCache<TKey, TValue> : IAsyncDisposable where TKey : notnu
     /// <summary>Ask the server whether the cache is ready to service requests.</summary>
     /// <exception cref="NotSupportedException">The provider or proxy lacks readiness support.</exception>
     Task<bool> IsReadyAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Register or open a shared maintained aggregate on this cache.</summary>
+    /// <exception cref="NotSupportedException">The provider, proxy or storage service lacks support.</exception>
+    Task<IContinuousAggregator<TResult>> RegisterContinuousAggregationAsync<TResult>(
+        ContinuousAggregation<TResult> definition, CancellationToken cancellationToken = default);
 
     /// <summary>Read presence and value together in a single request.</summary>
     Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default);

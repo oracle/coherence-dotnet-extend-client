@@ -4,6 +4,8 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using Oracle.Coherence.Client.Processing;
+
 namespace Oracle.Coherence.Client;
 
 // Only the provider translates these operations into protocol messages.
@@ -19,6 +21,9 @@ internal interface ICacheTransport : IAsyncDisposable
         token.IsCancellationRequested
             ? Task.FromCanceled<bool>(token)
             : Task.FromException<bool>(new NotSupportedException("This provider does not support cache readiness."));
+
+    Task<object?> ContinuousAggregationAsync(AggregateKind kind, AggregateAction action, CancellationToken token) =>
+        Task.FromException<object?>(new NotSupportedException("This provider does not support continuous aggregation."));
 
     Task<CacheValue<object?>> GetAsync(object key, CancellationToken token);
     Task PutAsync(object key, object? value, CancellationToken token);
@@ -154,6 +159,17 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
     private sealed class NamedCache<TKey, TValue>(CoherenceSession session, string name, ICacheTransport cache)
         : CacheHandle(session, name, cache), INamedCache<TKey, TValue> where TKey : notnull
     {
+        public async Task<IContinuousAggregator<TResult>> RegisterContinuousAggregationAsync<TResult>(
+            ContinuousAggregation<TResult> definition, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(definition);
+            cancellationToken.ThrowIfCancellationRequested();
+            Task<object?> Execute(AggregateAction action, CancellationToken token) =>
+                ActiveCache.ContinuousAggregationAsync(definition.Kind, action, token);
+            await Execute(AggregateAction.Register, cancellationToken).ConfigureAwait(false);
+            return new ContinuousAggregator<TResult>(Execute);
+        }
+
         public async Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(key);

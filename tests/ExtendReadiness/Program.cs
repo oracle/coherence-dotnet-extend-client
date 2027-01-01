@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Sockets;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
+using Oracle.Coherence.Client.Processing;
 
 if (args.Length != 2)
 {
@@ -40,9 +41,27 @@ try
           </caching-schemes>
         </cache-config>
         """);
+    using (var limited = StartMember(args[0], DiscoveryPort(), storage: true, proxy: true, legacyStorage: true))
+    {
+        await limited.WaitForProxyAsync(port);
+        await using var limitedSession = await Coherence.CreateBuilder().UseExtend(config).ConnectAsync();
+        var limitedCache = await limitedSession.GetCacheAsync<string, string>("readiness");
+        await UntilAsync(() => limitedCache.IsReadyAsync(), "Storage did not become ready.");
+        try
+        {
+            await limitedCache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count());
+            throw new InvalidOperationException("Registration against incompatible storage succeeded.");
+        }
+        catch (NotSupportedException error) when (error.InnerException != null)
+        {
+            Console.WriteLine("Current proxy rejected registration on storage without aggregation support.");
+        }
+    }
+
     await using var session = await Coherence.CreateBuilder().UseExtend(config).ConnectAsync();
     INamedCache<string, string> cache;
-    int discovery = FreePort();
+    IContinuousAggregator<int> count;
+    int discovery = DiscoveryPort();
     using (var proxy = StartMember(args[0], discovery, storage: false, proxy: true))
     {
         await proxy.WaitForProxyAsync(port);
@@ -55,12 +74,19 @@ try
         using var storage = StartMember(args[0], discovery, storage: true, proxy: false);
         await UntilAsync(() => cache.IsReadyAsync(), "Storage did not become ready.");
         await cache.PutAsync("key", "available");
+        count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count());
+        if (await count.AggregateAsync() != 1)
+        {
+            throw new InvalidOperationException("Expected a single entry after storage recovery.");
+        }
+        await count.RemoveAsync();
+        count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count());
         Console.WriteLine("Storage joined, same handle ready and writable.");
     }
 
     // Drop the proxy before checking local state. Reading IsDestroyed must not reconnect.
     await UntilAsync(() => Task.FromResult(cache.IsDestroyed == null), "The disconnect was not observed.");
-    using var legacy = StartMember(args[1], FreePort(), storage: true, proxy: true);
+    using var legacy = StartMember(args[1], DiscoveryPort(), storage: true, proxy: true);
     await legacy.WaitForProxyAsync(port);
     try
     {
@@ -70,6 +96,18 @@ try
     catch (NotSupportedException)
     {
         Console.WriteLine("Reconnected to the older proxy, readiness unsupported.");
+    }
+    await using (count)
+    {
+        try
+        {
+            await count.AggregateAsync();
+            throw new InvalidOperationException("Continuous aggregation on the older proxy succeeded.");
+        }
+        catch (NotSupportedException error) when (error.InnerException == null)
+        {
+            Console.WriteLine("Downgrade also disabled the existing aggregation handle.");
+        }
     }
     await cache.PutAsync("key", "legacy");
     if ((await cache.GetAsync("key")).Value != "legacy" || cache.IsDestroyed != false)
@@ -103,7 +141,7 @@ finally
     File.Delete(config);
 }
 
-Member StartMember(string classpath, int discoveryPort, bool storage, bool proxy)
+Member StartMember(string classpath, int discoveryPort, bool storage, bool proxy, bool legacyStorage = false)
 {
     var start = new ProcessStartInfo("java")
     {
@@ -115,10 +153,32 @@ Member StartMember(string classpath, int discoveryPort, bool storage, bool proxy
             $"-Dcoherence.distributed.localstorage={storage}", "-Dcoherence.log.level=2",
             $"-Dtest.proxy={proxy}", $"-Dtest.port={port}", "-Dcoherence.cacheconfig=readiness-server.xml",
             "-cp", classpath + Path.PathSeparator + AppContext.BaseDirectory,
-            "com.tangosol.net.DefaultCacheServer"
+            legacyStorage ? "LegacyStorage.java" : "com.tangosol.net.DefaultCacheServer"
         }
     };
     return new Member(Process.Start(start) ?? throw new InvalidOperationException("Java failed to start."));
+}
+
+static int DiscoveryPort()
+{
+    // The first member must bind the discovery address on both TCP and UDP.
+    // Avoid ephemeral ports that a concurrent build or Java startup may claim.
+    for (int attempt = 0; attempt < 100; attempt++)
+    {
+        int candidate = Random.Shared.Next(15000, 30000);
+        try
+        {
+            using var tcp = new TcpListener(IPAddress.Loopback, candidate);
+            tcp.Start();
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, candidate));
+            return candidate;
+        }
+        catch (SocketException)
+        {
+            // Try another loopback port.
+        }
+    }
+    throw new IOException("No free TCP/UDP discovery port.");
 }
 
 static int FreePort()

@@ -60,6 +60,32 @@ The following properties read local state without connecting to a server.
 
 If the proxy reports destruction, operations on that handle throw `InvalidOperationException`. To allow creation of a new cache with the same name, explicitly release the old handle and call `GetCacheAsync` again.
 
+## Continuous aggregation
+
+Import `Oracle.Coherence.Client.Processing` to register a count or a 64-bit sum of numeric values on a typed cache. Use the following pattern when the application owns the registration.
+
+```csharp
+var amounts = await session.GetCacheAsync<string, long>("amounts");
+await using var sum = await amounts.RegisterContinuousAggregationAsync(
+    ContinuousAggregations.LongSum());
+try
+{
+    await amounts.PutAsync("first", 10L);
+    long? total = await sum.AggregateAsync();
+    Console.WriteLine(total);
+}
+finally
+{
+    await sum.RemoveAsync();
+}
+```
+
+Storage members build partial results at registration and update them as entries change. Each `AggregateAsync` fetches a fresh combined result. A one-shot aggregation evaluates the entries for each call. A continuous query view maintains matching entries on the client. `ContinuousAggregations.Count()` returns an integer and `LongSum()` returns a nullable long.
+
+**Ownership matters.** Equal definitions on one cache share one cluster-wide registration, including across sessions. Only the owner should call `RemoveAsync`, which invalidates the registration for everyone. Disposing the handle, releasing the cache or closing the session only stops that caller's access. Remove an owned registration before releasing its cache. A reconnect can query an existing registration but never registers it again automatically. If a registration or removal loses confirmation after dispatch, `UncertainMutationException` indicates an unknown outcome.
+
+Extend checks for NamedCache protocol version 13 on the current channel. The service checks the advertised capability of its storage members. Unsupported operations raise `NotSupportedException`. Ordinary cache access remains available on older proxies.
+
 ## Results and cancellation
 
 - A missing entry has `Found == false`. A stored null has `Found == true` and a null value. Use a nullable value type if null is a valid value. Incompatible values raise `InvalidCastException`.

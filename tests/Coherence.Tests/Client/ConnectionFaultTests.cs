@@ -18,6 +18,8 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
+using Oracle.Coherence.Client.Processing;
+using Tangosol.Net.Impl;
 using Tangosol.Net;
 using Check = NUnit.Framework.Assert;
 
@@ -108,6 +110,67 @@ public class ConnectionFaultTests
             link.Resume();
             classic.Remove(key);
         }
+    }
+
+    [Test]
+    public async Task ExistingAggregationSurvivesChannelReconnect()
+    {
+        string name = $"dist-typed-reconnect-{Guid.NewGuid():N}";
+        using var classic = (SafeNamedCache)CacheFactory.GetCache(name);
+        if (((RemoteNamedCache)classic.NamedCache).Channel.MessageFactory.Version < 13)
+        {
+            return;
+        }
+        await using var link = new TestLink("10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<int, long>(name);
+        await using var sum = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.LongSum());
+        try
+        {
+            await cache.PutAsync(1, 23L);
+            Assert.AreEqual(23L, await sum.AggregateAsync());
+            link.Disconnect();
+            Check.That(() => cache.IsDestroyed, Is.Null.After(10000, 50));
+            classic[1] = 42L;
+            Assert.AreEqual(42L, await sum.AggregateAsync());
+            Assert.AreEqual(2, link.Connections);
+        }
+        finally
+        {
+            await sum.RemoveAsync();
+            classic.Clear();
+        }
+    }
+
+    [Test]
+    public async Task UnconfirmedAggregationRemovalInvalidatesHandle()
+    {
+        string name = $"dist-typed-unconfirmed-{Guid.NewGuid():N}";
+        using var classic = (SafeNamedCache)CacheFactory.GetCache(name);
+        if (((RemoteNamedCache)classic.NamedCache).Channel.MessageFactory.Version < 13)
+        {
+            return;
+        }
+        await using var link = new TestLink("10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<int, long>(name);
+        await using var count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count());
+        using var cancel = new CancellationTokenSource();
+        try
+        {
+            var reply = link.HoldReply();
+            var removing = count.RemoveAsync(cancel.Token);
+            await reply.WaitAsync(Limit);
+            var queued = count.RemoveAsync();
+            cancel.Cancel();
+            await Check.ThatAsync(() => removing.WaitAsync(Limit), Throws.TypeOf<UncertainMutationException>());
+            await Check.ThatAsync(() => queued.WaitAsync(Limit), Throws.TypeOf<ObjectDisposedException>());
+        }
+        finally
+        {
+            link.Resume();
+        }
+        Assert.IsFalse((await cache.GetAsync(1)).Found);
     }
 
     [Test]
