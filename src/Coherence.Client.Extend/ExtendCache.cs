@@ -267,6 +267,43 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
         await SendAsync(endpoint, request, true, token).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyDictionary<TKey, TResult>> InvokeAllAsync<TKey, TResult>(IReadOnlyCollection<TKey> keys,
+        ProcessorDefinition definition, CancellationToken token) where TKey : notnull
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        var batch = new ProcessorBatch<Binary, TKey, TResult>(keys,
+            key => (Binary)endpoint.Cache.KeyToBinaryConverter.Convert(key), token, Undecorate);
+        var request = (InvokeAllRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeAllRequest.TYPE_ID);
+        request.Keys = batch.Keys;
+        request.Processor = CacheProcessors.CreateBatch(definition);
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var status = (Request.RequestStatus)endpoint.Channel.Send(request);
+            var response = await status.WaitForResponseAsync(token).ConfigureAwait(false);
+            if (response.Result is not IDictionary entries || entries.Count != batch.Keys.Count)
+            {
+                throw new InvalidDataException("Expected one processor result per requested key.");
+            }
+            foreach (DictionaryEntry entry in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.Key is not Binary key)
+                {
+                    throw new InvalidDataException("Invalid processor result key.");
+                }
+                batch.Receive(key, endpoint.Cache.FromBinaryConverter.Convert(entry.Value));
+            }
+            return batch.Complete();
+        }
+        catch (Exception error) when (definition.Mutates &&
+            request.Status is Request.RequestStatus { DispatchStarted: true })
+        {
+            // Even a server error can follow successful changes to other keys.
+            throw new UncertainMutationException(endpoint.Cache.CacheName, error);
+        }
+    }
+
     protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
         Func<object?, TResult> read, CancellationToken token)
     {

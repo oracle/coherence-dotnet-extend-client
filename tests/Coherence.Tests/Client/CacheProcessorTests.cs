@@ -16,7 +16,7 @@ using Check = NUnit.Framework.Assert;
 
 namespace Tangosol.Client;
 
-/// <summary>Verify single-key processor behavior with real Extend sessions.</summary>
+/// <summary>Verify processor behavior with real Extend sessions.</summary>
 [TestFixture]
 public class CacheProcessorTests
 {
@@ -31,6 +31,14 @@ public class CacheProcessorTests
     }
 
     [Test]
+    public async Task ProcessorBatchesReturnCompleteResultsOrReportUncertainty()
+    {
+        await using var first = await Coherence.CreateBuilder().UseExtend(Config).ConnectAsync();
+        await using var second = await Coherence.CreateBuilder().UseExtend(Config).ConnectAsync();
+        await ProcessorChecks.VerifyBatchAsync(first, second);
+    }
+
+    [Test]
     public async Task ExtractorProcessorUsesServerPropertiesAndAssociatedKeys()
     {
         await using var session = await Coherence.CreateBuilder().UseExtend(Config).ConnectAsync();
@@ -41,8 +49,12 @@ public class CacheProcessorTests
         {
             await cache.PutAsync(key, new Address { City = "Boston" });
             Assert.AreEqual(new CacheValue<string>(true, "Boston"), await cache.InvokeAsync(key, city));
+            var batch = await cache.InvokeAllAsync([key, new OrderKey(5488), new OrderKey(5489)], city);
+            Assert.AreEqual(1, batch.Count);
+            Assert.AreEqual("Boston", batch[key]);
             var wrong = Processors.Extract(Extractors.Property<Address, long>("city"));
             await Check.ThatAsync(() => cache.InvokeAsync(key, wrong), Throws.TypeOf<InvalidCastException>());
+            await Check.ThatAsync(() => cache.InvokeAllAsync([key], wrong), Throws.TypeOf<InvalidCastException>());
             Assert.AreEqual("Boston", (await cache.GetAsync(key)).Value.City);
         }
         finally
@@ -51,9 +63,11 @@ public class CacheProcessorTests
         }
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task LateCancellationDistinguishesReadFromMutation(bool mutate)
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    public async Task LateCancellationDistinguishesReadFromMutation(bool mutate, bool batch)
     {
         var limit = TimeSpan.FromSeconds(15);
         await using var link = new ConnectionFaultTests.TestLink("15s");
@@ -68,7 +82,9 @@ public class CacheProcessorTests
         {
             var reply = link.HoldReply();
             var op = mutate ? Processors.Increment(3) : Processors.Extract(Extractors.Identity<long>());
-            var pending = cache.InvokeAsync("key", op, caller.Token);
+            Task pending = batch
+                ? cache.InvokeAllAsync(["key", "absent"], op, caller.Token)
+                : cache.InvokeAsync("key", op, caller.Token);
             await reply.WaitAsync(limit);
             Assert.AreEqual(mutate ? 42L : 39L, (await observer.GetAsync("key")).Value);
             caller.Cancel();
@@ -106,7 +122,13 @@ public class CacheProcessorTests
             {
                 _ = cache.InvokeAsync("key", add, new CancellationToken(true));
             });
+            Check.Throws<ArgumentNullException>(() => { _ = cache.InvokeAllAsync(["key", null], add); });
+            Check.Throws<OperationCanceledException>(() =>
+            {
+                _ = cache.InvokeAllAsync(["key"], add, new CancellationToken(true));
+            });
             await cache.ReleaseAsync();
+            Check.Throws<ObjectDisposedException>(() => { _ = cache.InvokeAllAsync([], add); });
             Check.Throws<ObjectDisposedException>(() => { _ = cache.InvokeAsync("key", add); });
             var reopened = await session.GetCacheAsync<string, long>(name);
             var read = Processors.Extract(Extractors.Identity<long>());

@@ -36,7 +36,7 @@ public sealed class EntryProcessor<TValue, TResult>
     internal ProcessorDefinition Definition { get; }
 }
 
-/// <summary>Atomic single-key processing on storage members.</summary>
+/// <summary>Entry processing on storage members, atomic per key.</summary>
 public static class CacheProcessorExtensions
 {
     /// <summary>Invoke the processor only if the mapping exists, returning presence and result together.</summary>
@@ -49,6 +49,37 @@ public static class CacheProcessorExtensions
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(processor);
+        return GetTransport(cache, cancellationToken).InvokeAsync<TResult>(key, processor.Definition, cancellationToken);
+    }
+
+    /// <summary>Process the present keys in one server request and return their results, including nulls.</summary>
+    /// <remarks>Missing keys are omitted. Duplicate keys are processed once. The first caller key is returned.
+    /// Each entry is processed atomically. A failure can leave some entries updated.</remarks>
+    /// <exception cref="UncertainMutationException">Some or all updates may have been applied. Reconcile
+    /// the affected keys before retrying. The client never replays a batch.</exception>
+    public static Task<IReadOnlyDictionary<TKey, TResult>> InvokeAllAsync<TKey, TValue, TResult>(
+        this INamedCache<TKey, TValue> cache, IReadOnlyCollection<TKey> keys, EntryProcessor<TValue, TResult> processor,
+        CancellationToken cancellationToken = default) where TKey : notnull
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(keys);
+        ArgumentNullException.ThrowIfNull(processor);
+        var transport = GetTransport(cache, cancellationToken);
+        var distinct = new HashSet<TKey>();
+        foreach (var key in keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(key);
+            distinct.Add(key);
+        }
+        return distinct.Count == 0
+            ? Task.FromResult<IReadOnlyDictionary<TKey, TResult>>(new Dictionary<TKey, TResult>())
+            : transport.InvokeAllAsync<TKey, TResult>(distinct, processor.Definition, cancellationToken);
+    }
+
+    private static IProcessorTransport GetTransport<TKey, TValue>(INamedCache<TKey, TValue> cache,
+        CancellationToken cancellationToken) where TKey : notnull
+    {
         cancellationToken.ThrowIfCancellationRequested();
         var transport = (cache as IProcessorTarget)?.ProcessorTransport
             ?? throw new NotSupportedException("This cache does not support entry processors.");
@@ -56,7 +87,7 @@ public static class CacheProcessorExtensions
         {
             throw new InvalidOperationException("The cache was destroyed. Release this handle before reacquiring it.");
         }
-        return transport.InvokeAsync<TResult>(key, processor.Definition, cancellationToken);
+        return transport;
     }
 }
 
@@ -73,4 +104,6 @@ internal interface IProcessorTarget
 internal interface IProcessorTransport
 {
     Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition, CancellationToken token);
+    Task<IReadOnlyDictionary<TKey, TResult>> InvokeAllAsync<TKey, TResult>(IReadOnlyCollection<TKey> keys,
+        ProcessorDefinition definition, CancellationToken token) where TKey : notnull;
 }

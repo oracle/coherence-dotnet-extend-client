@@ -144,6 +144,22 @@ The presence check and the processor run in one server invocation. A missing key
 
 `Increment` and `Multiply` operate on signed 64-bit values using Java long arithmetic. They return the updated value unless you request the previous one. If a mutation loses confirmation after dispatch, reconcile the value before retrying. The client raises `UncertainMutationException` and never automatically replays the operation.
 
+### Processing a set of keys
+
+Use the same processor with `InvokeAllAsync` to send a single request for an explicit collection of keys.
+
+```csharp
+var previousByPart = await stock.InvokeAllAsync(["part-17", "part-21", "part-17"], decrement);
+if (previousByPart.TryGetValue("part-17", out long before))
+{
+    Console.WriteLine($"Previous stock was {before}");
+}
+```
+
+The client deduplicates keys and preserves the first caller object for each serialized key. Missing keys are omitted from the dictionary. A null result for a present key is included. This bounds the number of results by the number of distinct keys. Choose a batch size that fits your key and result sizes.
+
+Each entry is processed atomically. A failure on one entry can leave changes to other entries in place. If a mutating request fails after dispatch, even with a server error, the client raises `UncertainMutationException` and never replays the request. Reconcile all affected keys before retrying. A failed batch never returns a partial dictionary.
+
 ### Scanning a large cache
 
 ```csharp
