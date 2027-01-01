@@ -29,10 +29,7 @@ namespace Tangosol.Util
         #region ThreadTimeout tests
 
         /// <summary>
-        /// Test ThreadTimeout.RemainingTimeoutMillis and
-        /// verify that Thread.Interrupt() interrupts
-        /// Blocking.Wait(), Blocking.Sleep(), BlockingLock
-        /// and is not suppressed by ThreadTimeout blocks.
+        /// Verify that observing an expired ThreadTimeout interrupts the next monitor wait.
         /// </summary>
         [Test]
         public void InterruptTest()
@@ -87,113 +84,76 @@ namespace Tangosol.Util
 
                 Assert.AreEqual(ThreadTimeout.RemainingTimeoutMillis, Int32.MaxValue);
             }
+        }
 
-            // test thread interrupts with ThreadTimeout
-            Thread thread = new Thread(() =>
+        [Test]
+        public void InterruptTimedSleep()
+        {
+            int workerTimeout = 0;
+            AssertInterrupted(() =>
             {
-                bool exceptionCaught = false;
+                using var timeout = ThreadTimeout.After(1000);
+                workerTimeout = ThreadTimeout.RemainingTimeoutMillis;
+                Blocking.Sleep(10000);
+            });
+            Assert.AreEqual(1000, workerTimeout);
+        }
+
+        [Test]
+        public void InterruptMonitorWait()
+        {
+            var monitor = new object();
+            AssertInterrupted(() =>
+            {
+                using var held = BlockingLock.Lock(monitor);
+                Blocking.Wait(monitor);
+            });
+        }
+
+        [Test]
+        public void InterruptInfiniteSleep()
+        {
+            AssertInterrupted(() => Blocking.Sleep(Timeout.Infinite));
+        }
+
+        [Test]
+        public void InterruptLockAcquisition()
+        {
+            var monitor = new object();
+            using var held = BlockingLock.Lock(monitor);
+            AssertInterrupted(() =>
+            {
+                using var unexpected = BlockingLock.Lock(monitor);
+            });
+        }
+
+        private static void AssertInterrupted(ThreadStart block)
+        {
+            // Keep the indefinite waits under test on a dedicated thread. The
+            // test runner must be able to report an unsuccessful interrupt.
+            Exception caught = null;
+            var worker = new Thread(() =>
+            {
                 try
                 {
-                    using (ThreadTimeout t = ThreadTimeout.After(1000))
-                    {
-                        Assert.AreNotEqual(ThreadTimeout.RemainingTimeoutMillis, Int32.MaxValue);
-                        Blocking.Sleep(10000);
-                        Assert.Fail();
-                    }
+                    block();
                 }
-                catch (ThreadInterruptedException)
+                catch (Exception error)
                 {
-                    exceptionCaught = true;
+                    caught = error;
                 }
-                Assert.IsTrue(exceptionCaught);
-            });
-            thread.Start();
-            Blocking.Sleep(10); // give the other thread some time to get to its Sleep
-            // verify ThreadTimeout is set per thread
-            Assert.AreEqual(ThreadTimeout.RemainingTimeoutMillis, Int32.MaxValue);
-            Assert.IsTrue(thread.ThreadState == ThreadState.WaitSleepJoin);
-            thread.Interrupt();
-            thread.Join();
+            }) { IsBackground = true };
 
-            // interrupt Blocking.Wait()
-            thread = new Thread(() =>
-            {
-                bool exceptionCaught = false;
-                using (BlockingLock l = BlockingLock.Lock(o))
-                {
-                    Monitor.Pulse(o);
-                    try
-                    {
-                        Blocking.Wait(o);
-                        Assert.Fail();
-                    }
-                    catch (ThreadInterruptedException)
-                    {
-                        exceptionCaught = true;
-                    }
-                }
-                Assert.IsTrue(exceptionCaught);
-            });
-            using (BlockingLock l = BlockingLock.Lock(o))
-            {
-                thread.Start();
-                Assert.IsTrue(Blocking.Wait(o));
-            }
-            thread.Interrupt();
-            thread.Join();
-
-            // interrupt Blocking.Sleep()
-            thread = new Thread(() =>
-            {
-                bool exceptionCaught = false;
-                using (BlockingLock l = BlockingLock.Lock(o))
-                {
-                    Monitor.Pulse(o);
-                }
-                try
-                {
-                    Blocking.Sleep(Timeout.Infinite);
-                    Assert.Fail();
-                }
-                catch (ThreadInterruptedException)
-                {
-                    exceptionCaught = true;
-                }
-                Assert.IsTrue(exceptionCaught);
-            });
-            using (BlockingLock l = BlockingLock.Lock(o))
-            {
-                thread.Start();
-                Assert.IsTrue(Blocking.Wait(o));
-            }
-            thread.Interrupt();
-            thread.Join();
-
-            // interrupt BlockingLock.Lock()
-            thread = new Thread(() =>
-            {
-                bool exceptionCaught = false;
-                try
-                {
-                    using (BlockingLock l = BlockingLock.Lock(o))
-                    {
-                        Assert.Fail();
-                    }
-                }
-                catch (ThreadInterruptedException)
-                {
-                    exceptionCaught = true;
-                }
-                Assert.IsTrue(exceptionCaught);
-            });
-            using (BlockingLock l = BlockingLock.Lock(o))
-            {
-                thread.Start();
-                Blocking.Sleep(60); // give the other thread some time to get to BlockingLock call
-                Assert.IsTrue(thread.ThreadState == ThreadState.WaitSleepJoin);
-                thread.Interrupt();
-            }
-            thread.Join();
+            worker.Start();
+            bool blocked = SpinWait.SpinUntil(
+                () => (worker.ThreadState & ThreadState.WaitSleepJoin) != 0, 5000);
+            // The worker's timeout must never be inherited by the test thread.
+            int callerTimeout = ThreadTimeout.RemainingTimeoutMillis;
+            worker.Interrupt();
+            Assert.IsTrue(worker.Join(5000), "Worker did not terminate after Thread.Interrupt.");
+            Assert.IsTrue(blocked, "Worker did not enter the blocking operation.");
+            Assert.AreEqual(Int32.MaxValue, callerTimeout);
+            Assert.IsInstanceOf<ThreadInterruptedException>(caught);
         }
 
         /// <summary>
