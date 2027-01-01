@@ -20,7 +20,9 @@ public final class PofVectors {
         var serializer = new SimplePofContext();
         var hex = HexFormat.of();
         Object[] values = {null, true, false, (byte) 127, (short) -1, 1, 0L, -12345, Integer.MIN_VALUE,
-                Integer.MAX_VALUE, Long.MIN_VALUE, Long.MAX_VALUE, "", "coherence", "a\0b🌍"};
+                Integer.MAX_VALUE, Long.MIN_VALUE, Long.MAX_VALUE, '\0', 'é', '\ud800', '\uffff',
+                0.125f, -0.0f, Float.NaN, Float.NEGATIVE_INFINITY, 0.125, -0.0, Double.NaN, Double.POSITIVE_INFINITY,
+                "", "coherence", "a\0b🌍"};
         if (args[0].equals("write")) {
             var vectors = new ArrayList<String>();
             for (Object value : values) {
@@ -29,6 +31,7 @@ public final class PofVectors {
                 vectors.add(hex.formatHex(key.toByteArray()));
             }
             Files.write(Path.of(args[1]), vectors);
+            PofModels.write(Path.of(args[1] + ".models"));
         } else {
             for (int i = 1; i < args.length; i++) {
                 var vectors = Files.readAllLines(Path.of(args[i]));
@@ -42,6 +45,7 @@ public final class PofVectors {
                         throw new AssertionError("Unexpected .NET value at " + j);
                     }
                 }
+                PofModels.verify(Path.of(args[i] + ".models"));
                 System.out.println("Java verified " + values.length + " .NET vectors from " + args[i]);
             }
         }

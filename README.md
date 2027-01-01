@@ -58,7 +58,7 @@ For more details on how to obtain and use Coherence, please see the Coherence CE
 ## Getting Started
 
 For the async-first development preview, see [Typed Coherence sessions](assets/nuget-client-readme.md) and the [experimental gRPC provider](src/Coherence.Client.Grpc/README.md).
-For scalar serialization and binary key decoration without a client dependency, see the [standalone POF preview](src/Coherence.Pof/README.md).
+For portable models, scalar serialization and binary key decoration without a client dependency, see the [standalone POF preview](src/Coherence.Pof/README.md).
 To use instrumented Java `@PortableType` classes, see [Generating compatible C# models](tools/portable-type/README.md).
 In a source checkout, reference [Coherence.Client.Extend](src/Coherence.Client.Extend/Coherence.Client.Extend.csproj) to try the new API alongside the classic client. The [implementation plan](.github/plans/dotnet-client-modernization.md) describes the remaining phases.
 
@@ -385,7 +385,7 @@ mvn -f tests/test-server/pom.xml -s tests/test-server/.mvn/settings.xml org.apac
 python3 tests/scripts/test-pof-package.py
 ```
 
-The check packs `Coherence.Pof` into a temporary feed, restores with an empty package cache and verifies the assembly identity, dependencies, XML docs and symbols. It compares decorated key bytes with Java in both directions on .NET 10 and 11. CI repeats this check for every resolved CE line on all three platforms.
+The check packs `Coherence.Pof` into a temporary feed, restores with an empty package cache and verifies the assembly identity, dependencies, XML docs and symbols. It compares decorated key bytes with Java in both directions on .NET 10 and 11. Java also checks the edits an older .NET model makes to a flat object and a three-level hierarchy. Where Java provides its bytecode instrumenter, the check additionally [generates standalone C#](tools/portable-type/README.md#generate-standalone-models) for two generations of a Java hierarchy. CI repeats the package check for every resolved CE line on all three platforms.
 
 ## Documentation
 

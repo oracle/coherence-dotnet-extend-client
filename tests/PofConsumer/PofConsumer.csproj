@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <DefineConstants Condition="Exists('v1.g.cs')">$(DefineConstants);INSTRUMENTED_MODELS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Coherence.Pof" Version="[$(PofVersion)]" />
