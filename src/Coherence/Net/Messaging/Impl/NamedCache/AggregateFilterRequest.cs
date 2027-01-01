@@ -159,6 +159,10 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
             base.ReadExternal(reader);
 
             Aggregator = (IEntryAggregator) reader.ReadObject(2);
+            if (ImplVersion >= 12)
+            {
+                ExtendTrace.Read(this, reader, 3);
+            }
         }
 
         /// <summary>
@@ -177,6 +181,10 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
             base.WriteExternal(writer);
 
             writer.WriteObject(2, Aggregator);
+            if (ImplVersion >= 12)
+            {
+                ExtendTrace.Write(writer, 3);
+            }
         }
 
         #endregion

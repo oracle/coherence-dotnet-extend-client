@@ -75,6 +75,26 @@
 
   <profiles>
     <profile>
+      <id>Tracing</id>
+      <properties>
+        <opentelemetry.version>1.67.0</opentelemetry.version>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>io.opentelemetry</groupId>
+          <artifactId>opentelemetry-exporter-logging</artifactId>
+          <version>${opentelemetry.version}</version>
+          <scope>test</scope>
+        </dependency>
+        <dependency>
+          <groupId>io.opentelemetry</groupId>
+          <artifactId>opentelemetry-sdk-extension-autoconfigure</artifactId>
+          <version>${opentelemetry.version}</version>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
       <id>AspNet</id>
       <activation>
         <activeByDefault>false</activeByDefault>

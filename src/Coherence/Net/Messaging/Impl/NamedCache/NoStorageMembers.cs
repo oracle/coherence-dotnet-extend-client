@@ -4,6 +4,7 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using Tangosol.IO.Pof;
 using Tangosol.Net.Cache;
 using Tangosol.Net.Cache.Support;
 using Tangosol.Net.Impl;
@@ -30,11 +31,32 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
         
         #endregion
         
+        // Java sends a one-way notification. Retain the public base class, but
+        // property 0 is the trace map from v12 onwards, not a request id.
+        /// <inheritdoc />
+        public override void ReadExternal(IPofReader reader)
+        {
+            if (ImplVersion < 12)
+            {
+                base.ReadExternal(reader);
+            }
+        }
+
+        /// <inheritdoc />
+        public override void WriteExternal(IPofWriter writer)
+        {
+            if (ImplVersion < 12)
+            {
+                base.WriteExternal(writer);
+            }
+        }
+
         #region Extend Overrides
 
         /// <inheritdoc />
         protected override void OnRun(Response response)
         {
+            using var scope = new ExtendTrace.EventScope(Trace?.Context ?? default, "Coherence.Extend.NoStorageMembers");
             IChannel         channel   = Channel;
             RemoteNamedCache cache     = (RemoteNamedCache) channel.Receiver;
             Listeners        listeners = cache.DeactivationListeners;

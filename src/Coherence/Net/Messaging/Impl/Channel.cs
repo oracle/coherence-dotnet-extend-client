@@ -1000,7 +1000,7 @@ namespace Tangosol.Net.Messaging.Impl
             }
             try
             {
-                if (message is IRequest)
+                if (message is IRequest && message is not NamedCache.NoStorageMembers)
                 {
                     IRequest request = message as IRequest;
                     try

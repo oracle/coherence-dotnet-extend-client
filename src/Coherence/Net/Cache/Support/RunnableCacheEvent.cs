@@ -8,6 +8,7 @@ using System;
 using System.Diagnostics;
 
 using Tangosol.Net.Messaging;
+using Tangosol.Net.Messaging.Impl;
 using Tangosol.Util;
 using Tangosol.Util.Daemon.QueueProcessor;
 
@@ -76,6 +77,9 @@ namespace Tangosol.Net.Cache.Support
         #endregion
 
         #region Factory methods
+
+        // Retain only the context, never the application Activity or execution context.
+        private readonly ActivityContext m_parent = Activity.Current?.Context ?? default;
 
         private RunnableCacheEvent()
         {}
@@ -208,6 +212,7 @@ namespace Tangosol.Net.Cache.Support
         /// </summary>
         public void Run()
         {
+            using var scope = new ExtendTrace.EventScope(m_parent, "Coherence.Extend.Dispatch");
             CacheEventArgs evt   = CacheEvent;
             INamedCache    cache = (INamedCache) evt.Cache;
 

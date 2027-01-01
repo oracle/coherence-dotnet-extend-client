@@ -22,6 +22,8 @@ namespace Tangosol.Net.Messaging.Impl
     /// <seealso cref="IChannel"/>
     public abstract class Message : Extend, IMessage, IEvolvablePortableObject
     {
+        internal ExtendTrace Trace { get; set; }
+
         #region IMessage implementation
 
         /// <summary>

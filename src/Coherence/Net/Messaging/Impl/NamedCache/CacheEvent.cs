@@ -340,6 +340,7 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
         /// </summary>
         public override void Run()
         {
+            using var scope = new ExtendTrace.EventScope(Trace?.Context ?? default, "Coherence.Extend.CacheEvent");
             IChannel channel = Channel;
             Debug.Assert(channel != null);
 

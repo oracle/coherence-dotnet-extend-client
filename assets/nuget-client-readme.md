@@ -43,6 +43,12 @@ See the [Java portable type generator](https://github.com/oracle/coherence-dotne
 
 A session can open caches with different key and value types. Concurrent calls for the same name and types share a handle. Call `ReleaseAsync()` or dispose the handle before changing types. Release invalidates the shared handle for all its callers. After a disconnect, the next operation on a live handle can reconnect. Concurrent callers share the reconnect attempt. A request already dispatched on the previous connection completes on that connection or fails. Session disposal releases all of its caches and services. Releasing a handle or closing a session leaves the data and other sessions intact.
 
+## Extend trace propagation
+
+Start a W3C `System.Diagnostics.Activity` before opening a cache or issuing a request. Extend passes its `traceparent` and optional `tracestate` to Java on CacheService v2 and NamedCache v12 or later. Extend never forwards baggage or hierarchical IDs. With no current W3C activity, it omits the trace fields. Older negotiated protocols retain their original wire format, including after a reconnect.
+
+Java needs tracing enabled with the W3C Trace Context propagator to correlate spans. Classic Extend listeners receive an activity scoped to the incoming event, including on the queued dispatch thread. The .NET client does not install an exporter or change your tracing configuration.
+
 ## Readiness and cache lifetime
 
 Use `await orders.IsReadyAsync(cancellationToken)` to ask whether the cache can serve requests. A running proxy can return `false` while the cluster has no storage members. Readiness requires NamedCache protocol version 11. An older proxy raises `NotSupportedException` before any readiness request goes on the wire. The provider checks the version negotiated on each new connection. Treat transport errors and cancellation separately from a `false` response.

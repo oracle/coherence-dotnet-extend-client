@@ -81,6 +81,7 @@ namespace Tangosol.Net.Messaging.Impl
 
             // write the Message properties
             ((IPortableObject) message).WriteExternal(pofwriter);
+            ExtendTrace.Write(pofwriter, ExtendTrace.Property(message));
 
             // write the future properties
             pofwriter.WriteRemainder(isEvolvable ? evolvable.FutureData : null);
@@ -133,6 +134,10 @@ namespace Tangosol.Net.Messaging.Impl
 
             // read the Message properties
             ((IPortableObject) message).ReadExternal(pofreader);
+            if (message is Message extend)
+            {
+                ExtendTrace.Read(extend, pofreader, ExtendTrace.Property(message));
+            }
 
             // read the future properties
             Binary binFuture = pofreader.ReadRemainder();

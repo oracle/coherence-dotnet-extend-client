@@ -49,7 +49,7 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
         /// </summary>
         protected NamedCacheProtocol()
         {
-            CurrentVersion   = 11;
+            CurrentVersion   = 12;
             SupportedVersion = 2;
         }
 

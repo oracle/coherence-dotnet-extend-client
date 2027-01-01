@@ -21,6 +21,18 @@ The `trust.jks` was created from `tests\Coherence.Tests\Net\Ssl\CA.cer` with the
 
 Note: when it asks if you trust this cert, say yes.
 
+## Extend tracing
+
+With JDK 21, Maven, Python 3 and both .NET SDKs, run the following command at the repository root.
+
+```sh
+python3 tests/scripts/test-extend-tracing.py
+```
+
+The isolated `Tracing` Maven profile supplies the OpenTelemetry SDK and a local logging exporter to enable Java tracing without a collector. The test sends traced and untraced POF frames for each CacheService v2 and NamedCache v12 message through [the CE message factories](../scripts/TraceInterop.java) on the active YY.MM line and mainline. Java verifies both IDs and serializes the messages back to .NET, which checks the IDs, trace flags and state. This test needs no running cluster.
+
+The regular compatibility matrix separately checks cache acquisition and reads with a live proxy before and after reconnect. It observes request bytes on a loopback connection and uses the negotiated protocol versions to determine whether each trace belongs on the wire.
+
 ## Readiness across storage and proxy changes
 
 With JDK 21, Maven, Python 3 and the .NET 10 and 11 SDKs on your path, run the following from the repository root.
