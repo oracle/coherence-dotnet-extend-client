@@ -6,18 +6,20 @@
  */
 
 using System.Diagnostics;
+using ExtendReadiness;
 using System.Net;
 using System.Net.Sockets;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Processing;
 
-if (args.Length != 2)
+if (args.Length != 3 || !Path.IsPathFullyQualified(args[2]))
 {
-    throw new ArgumentException("Pass the current and legacy Coherence Java classpaths.");
+    throw new ArgumentException("Pass the current and legacy classpaths and the absolute path to Java.");
 }
 
-string config = Path.GetTempFileName();
+var workspace = Directory.CreateTempSubdirectory("extend-readiness-");
+string config = Path.Combine(workspace.FullName, "cache-config.xml");
 int port = FreePort();
 string cluster = $"readiness-{Guid.NewGuid():N}";
 try
@@ -138,12 +140,12 @@ catch (Exception error)
 }
 finally
 {
-    File.Delete(config);
+    workspace.Delete(recursive: true);
 }
 
 Member StartMember(string classpath, int discoveryPort, bool storage, bool proxy, bool legacyStorage = false)
 {
-    var start = new ProcessStartInfo("java")
+    var start = new ProcessStartInfo(Path.GetFullPath(args[2]))
     {
         UseShellExecute = false,
         ArgumentList =
@@ -198,40 +200,5 @@ static async Task UntilAsync(Func<Task<bool>> test, string failure)
             throw new TimeoutException(failure);
         }
         await Task.Delay(150);
-    }
-}
-
-internal sealed class Member(Process process) : IDisposable
-{
-    public async Task WaitForProxyAsync(int port)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        while (!process.HasExited)
-        {
-            using var probe = new TcpClient();
-            try
-            {
-                await probe.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
-                return;
-            }
-            catch (SocketException)
-            {
-                await Task.Delay(150, timeout.Token);
-            }
-        }
-        throw new InvalidOperationException($"Java proxy exited with code {process.ExitCode}.");
-    }
-
-    public void Dispose()
-    {
-        if (!process.HasExited)
-        {
-            process.Kill();
-            if (!process.WaitForExit(10000))
-            {
-                throw new TimeoutException("The Java fixture did not stop.");
-            }
-        }
-        process.Dispose();
     }
 }

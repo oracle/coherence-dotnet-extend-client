@@ -28,6 +28,9 @@ def classpath(version, folder):
 
 
 def main():
+    java = shutil.which("java")
+    if not java:
+        raise SystemExit("Java 21 is required to start the readiness fixture")
     resolver = ROOT / "tests/scripts/coherence-releases.py"
     releases = json.loads(os.environ.get("COHERENCE_RELEASES") or subprocess.check_output([sys.executable, resolver]))
     stable, snapshot = (row["version"] for row in releases[-2:])
@@ -40,7 +43,7 @@ def main():
             for tfm in ("net10.0", "net11.0"):
                 print(f"Testing {tfm} against {version} and {legacy}", flush=True)
                 app = CLIENT / "bin/Release" / tfm / "ExtendReadiness.dll"
-                subprocess.run(["dotnet", app, current, older], cwd=CLIENT, check=True)
+                subprocess.run(["dotnet", app, current, older, Path(java).absolute()], cwd=CLIENT, check=True)
 
 
 if __name__ == "__main__":
