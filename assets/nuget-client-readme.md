@@ -104,6 +104,24 @@ Use one reader per subscription. Cancelling a read leaves its subscription activ
 
 A slow reader has its own bounded queue. Overflow fails only that subscription. Losing the connection, destroying the cache or truncating it fails the affected subscriptions. In each case `ReadAllAsync` and `Completion` report an `IOException` and discard unread events. Subscribe again explicitly and rebuild dependent state after a gap. A subsequent cache operation can reconnect without restoring a listener. An unconfirmed listener change retires the Extend cache channel or the gRPC session stream to prevent a stale registration from reaching a replacement subscriber.
 
+### Caching reads locally
+
+Import `Oracle.Coherence.Client.Views` to open a near cache for a typed handle.
+
+```csharp
+await using var near = await orders.OpenNearCacheAsync(capacity: 512, eventCapacity: 1024);
+var order = await near.GetAsync(42L);
+// Write through the remote handle. Evict explicitly for an immediate local read-back.
+await orders.RemoveAsync(42L);
+near.Invalidate(42L);
+```
+
+Opening a near cache waits for the entry listener. Reads retain present values, including nulls, and evict the least recently used entry at capacity. The bound includes pending fills. Use immutable keys whose default equality matches their POF identity and treat cached objects as immutable. Repeated reads may return the same object.
+
+An update, removal or expiry invalidates the local entry. A hit may briefly lag a remote write while an event is in transit. A read already in progress may return its original result, but an invalidated read cannot repopulate the cache. Use the remote handle for reads that must go directly to the server.
+
+If the listener loses events, the near cache clears its entries, faults `Completion` and refuses further reads. Dispose it and open a fresh one to resume. Disposal leaves the remote handle usable.
+
 ## Clearing, truncating and destroying a cache
 
 Both providers support three explicit cluster-wide operations. Use them only when you own the data and have coordinated with other clients.
@@ -208,4 +226,4 @@ Continuous aggregation requires Extend NamedCache version 13 or gRPC CacheServic
 - Pass a cancellation token as the final argument to bound a cache operation. Cancelling cache acquisition stops the caller's wait. The underlying classic connect, reconnect and cleanup methods run synchronously on background workers. A later acquisition or session disposal may need to wait for a cancelled connection attempt to finish or reach its configured timeout.
 - If a dispatched put or remove loses confirmation, `UncertainMutationException` reports that the server may have applied the operation. Reconcile the outcome before retrying. The provider does not replay the write.
 
-The classic synchronous `Tangosol.*` API remains available. This preview supports remote caches. Local caches, near caches, priming listeners and Topics remain outside this first typed API. The experimental gRPC provider has its own `Coherence.Client.Grpc` package.
+The classic synchronous `Tangosol.*` API remains available. This preview supports remote caches and read-through near caches. Standalone local caches, priming listeners and Topics remain outside this first typed API. The experimental gRPC provider has its own `Coherence.Client.Grpc` package.
