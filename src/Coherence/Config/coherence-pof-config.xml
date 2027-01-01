@@ -538,6 +538,13 @@
       <class-name>Tangosol.Util.Extractor.UniversalUpdater, Coherence</class-name>
     </user-type>
 
+    <!-- Tangosol.Util.Filter namespace (continued) (200-219) -->
+
+    <user-type>
+      <type-id>201</type-id>
+      <class-name>Tangosol.Util.Filter.RegexFilter, Coherence</class-name>
+    </user-type>
+
     <!-- Tangosol.Util.Aggregator namespace (continued) (250-259) -->
 
     <user-type>

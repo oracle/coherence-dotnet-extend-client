@@ -25,6 +25,18 @@ var serverKeys = cache.GetKeys(inBoston);
 
 Local extraction checks public instance properties, fields and accessors. It accepts JavaBean names such as `getCity()` and falls back to the canonical key on an `IDictionary`. Null targets and missing dictionary keys return null. Missing or ambiguous CLR members raise `ArgumentException`. For a parameterized method use the `()` suffix, for example `new UniversalExtractor("substring()", new object[] { 1 })`. The extractor sends the original spelling and arguments to Java. Choose a member with compatible behavior on both models.
 
+### Matching a regular expression
+
+A classic Extend query and a local continuous view can use the same `RegexFilter` from `Tangosol.Util.Filter`.
+
+```csharp
+var cities = new RegexFilter(new UniversalExtractor("city"), "Boston|Cambridge");
+var localKeys = view.GetKeys(cities);
+var serverKeys = cache.GetKeys(cities);
+```
+
+The pattern must match the entire extracted text, so this example excludes “East Boston”. Both engines convert a null value to the text `null`. Local evaluation uses the .NET regular expression engine with invariant culture and a one-second timeout per value. Java receives the original pattern. For consistent results, use string properties and syntax supported by both engines. Character classes, case folding, line breaks and the string representation of other types can differ.
+
 ### Additional Information
 
 * [Oracle Coherence CE Web Site](https://coherence.community/)
