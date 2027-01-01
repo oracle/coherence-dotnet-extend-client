@@ -4,6 +4,7 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using System.Buffers;
 using Oracle.Coherence.Pof.Wire;
 
 namespace Oracle.Coherence.Pof;
@@ -16,19 +17,22 @@ public sealed class PofContext
     private readonly Dictionary<int, Registration> _byId;
     private readonly PofStringEncoding _encoding;
     private readonly int _referenceLimit;
+    private readonly int _maxSequenceLength;
 
-    internal PofContext(Dictionary<Type, Registration> registrations, PofStringEncoding encoding, int referenceLimit)
+    internal PofContext(Dictionary<Type, Registration> registrations, PofStringEncoding encoding,
+        int referenceLimit, int maxSequenceLength)
     {
         _byType = new(registrations);
         _byId = registrations.Values.ToDictionary(r => r.TypeId);
         _encoding = encoding;
         _referenceLimit = referenceLimit;
+        _maxSequenceLength = maxSequenceLength;
     }
 
     /// <summary>Start an independent type registry with standard UTF-8 writes.</summary>
     public static PofContextBuilder CreateBuilder() => new();
 
-    /// <summary>Encode one model or scalar without a cache envelope.</summary>
+    /// <summary>Encode a model, scalar or sequence without a cache envelope.</summary>
     public byte[] Serialize(object? value)
     {
         var graph = new WriteGraph(_referenceLimit);
@@ -40,15 +44,16 @@ public sealed class PofContext
         return payload;
     }
 
-    /// <summary>Decode exactly one model or scalar. Only registered CLR types can be instantiated.</summary>
+    /// <summary>Decode one model, scalar or sequence. Only registered model types can be instantiated.</summary>
     public object? Deserialize(ReadOnlySpan<byte> payload)
     {
         // Retained fields must never alias a caller-owned receive buffer.
         var input = payload;
         int id = PackedInteger.Read<int>(ref input);
-        if (_referenceLimit != 0 && id is (PofTags.Identity or PofTags.Reference))
+        if (id is PofTags.Array or PofTags.Collection or PofTags.Identity or PofTags.Reference)
         {
-            return ReadValue(payload.ToArray(), 0, new List<IPortableObject>());
+            var references = _referenceLimit == 0 ? null : new List<IPortableObject>();
+            return ReadValue(payload.ToArray(), 0, references);
         }
         // A reference-enabled reader can still consume ordinary by-value payloads.
         return id < 0 ? PofScalar.Deserialize(payload) : ReadValue(payload.ToArray(), 0, null);
@@ -71,37 +76,38 @@ public sealed class PofContext
         PofProperties.CheckDepth(depth);
         var input = payload.Span;
         int typeId = PackedInteger.Read<int>(ref input);
-        ReferenceCursor? cursor = null;
-        if (references != null && typeId is (PofTags.Identity or PofTags.Reference))
+        if (typeId is PofTags.Array or PofTags.Collection)
         {
-            cursor = new ReferenceCursor(references.Count, _referenceLimit);
-            if (typeId == PofTags.Reference)
+            return ReadSequence(payload[(payload.Length - input.Length)..], typeId, depth, references);
+        }
+        if (references != null && typeId == PofTags.Reference)
+        {
+            int id = new ReferenceCursor(references.Count, _referenceLimit).ReadReference(ref input);
+            if (!input.IsEmpty)
             {
-                int id = cursor.ReadReference(ref input);
-                if (!input.IsEmpty)
-                {
-                    throw new InvalidDataException("Trailing data after a POF reference.");
-                }
-                return references[id - 1];
+                throw new InvalidDataException("Trailing data after a POF reference.");
             }
+            return references[id - 1];
+        }
+        if (references != null && typeId == PofTags.Identity)
+        {
+            var cursor = new ReferenceCursor(references.Count, _referenceLimit);
             cursor.ReadDefinition(ref input);
-            payload = payload[(payload.Length - input.Length)..];
-            typeId = PackedInteger.Read<int>(ref input);
-            if (typeId < 0)
-            {
-                throw new InvalidDataException("A POF identity must introduce a portable model.");
-            }
+            return ReadModel(payload[(payload.Length - input.Length)..], depth, references, cursor);
         }
-        if (typeId < 0)
-        {
-            return PofScalar.Deserialize(payload.Span);
-        }
+        return typeId < 0 ? PofScalar.Deserialize(payload.Span) : ReadModel(payload, depth, null, null);
+    }
+
+    private IPortableObject ReadModel(ReadOnlyMemory<byte> payload, int depth,
+        List<IPortableObject>? references, ReferenceCursor? cursor)
+    {
+        var root = PofProperties.Parse(payload, depth, cursor);
+        int typeId = root.TypeId;
         if (!_byId.TryGetValue(typeId, out var registration))
         {
             throw new NotSupportedException($"POF type {typeId} is not registered.");
         }
 
-        var root = PofProperties.Parse(payload, depth, cursor);
         var instance = registration.Create();
         if (instance is IEvolvablePortableObject model)
         {
@@ -129,6 +135,36 @@ public sealed class PofContext
             }
         }
         return instance;
+    }
+
+    private object ReadSequence(ReadOnlyMemory<byte> body, int tag, int depth, List<IPortableObject>? references)
+    {
+        var cursor = references == null ? null : new ReferenceCursor(references.Count, _referenceLimit);
+        // Delimit the entire sequence before constructing any of its models. A reference-
+        // enabled reader can also consume ordinary by-value sequences from peers.
+        int[] offsets = PofProperties.SequenceOffsets(body.Span, depth, _maxSequenceLength, cursor);
+        if (cursor?.IsByValue == true)
+        {
+            references = null;
+        }
+        int count = offsets.Length - 1;
+        if (tag == PofTags.Array)
+        {
+            var array = new object?[count];
+            for (int i = 0; i < count; i++)
+            {
+                array[i] = ReadElement(i);
+            }
+            return array;
+        }
+        var list = new List<object?>(count);
+        for (int i = 0; i < count; i++)
+        {
+            list.Add(ReadElement(i));
+        }
+        return list;
+
+        object? ReadElement(int i) => ReadValue(body[offsets[i]..offsets[i + 1]], depth + 1, references);
     }
 
     private void ReadHierarchy(IEvolvablePortableObject instance, PofProperties root,
@@ -177,13 +213,54 @@ public sealed class PofContext
         return evolution;
     }
 
+    private byte[] WriteSequence(IReadOnlyList<object?> sequence, int tag, int depth, WriteGraph graph)
+    {
+        if (sequence.Count > _maxSequenceLength)
+        {
+            throw new InvalidDataException($"POF sequence exceeds {_maxSequenceLength} elements.");
+        }
+        graph.BeginSequence(sequence);
+        try
+        {
+            var output = new ArrayBufferWriter<byte>();
+            output.Advance(PackedInteger.Encode(output.GetSpan(1), tag));
+            output.Advance(PackedInteger.Encode(output.GetSpan(5), sequence.Count));
+            foreach (var element in sequence)
+            {
+                output.Write(WriteValue(element, depth + 1, graph));
+            }
+            return output.WrittenSpan.ToArray();
+        }
+        catch when (_referenceLimit != 0)
+        {
+            // A failed sequence may already own identities that later properties reference.
+            graph.Failed = true;
+            throw;
+        }
+        finally
+        {
+            graph.EndSequence(sequence);
+        }
+    }
+
     internal byte[] WriteValue(object? value, int depth, WriteGraph graph)
     {
         PofProperties.CheckDepth(depth);
-        if (value is not IPortableObject model)
+        if (value is object?[] array && value.GetType() == typeof(object[]))
         {
-            return PofScalar.Serialize(value, _encoding);
+            return WriteSequence(array, PofTags.Array, depth, graph);
         }
+        if (value is List<object?> list && value.GetType() == typeof(List<object>))
+        {
+            return WriteSequence(list, PofTags.Collection, depth, graph);
+        }
+        return value is IPortableObject model
+            ? WriteModel(model, depth, graph)
+            : PofScalar.Serialize(value, _encoding);
+    }
+
+    private byte[] WriteModel(IPortableObject model, int depth, WriteGraph graph)
+    {
         if (!_byType.TryGetValue(model.GetType(), out var registration))
         {
             throw new NotSupportedException($"CLR type {model.GetType()} is not registered.");
@@ -205,16 +282,7 @@ public sealed class PofContext
             }
 
             var root = new PofProperties(registration.TypeId, state?.OuterVersion ?? 0);
-            if (state != null)
-            {
-                foreach (var (id, level) in state.Levels)
-                {
-                    if (level.Opaque != null)
-                    {
-                        root.AddRetained(id, level.Opaque, depth + 1);
-                    }
-                }
-            }
+            state?.RestoreUnknownLevels(root, depth + 1);
             foreach (var (id, version) in registration.Levels)
             {
                 root.Fields.Add(id, WriteLevel(id, version, depth + 1));
@@ -254,6 +322,17 @@ internal sealed class ModelState(int typeId, int outerVersion)
     internal int TypeId { get; } = typeId;
     internal int OuterVersion { get; } = outerVersion;
     internal Dictionary<int, LevelState> Levels { get; } = new();
+
+    internal void RestoreUnknownLevels(PofProperties root, int depth)
+    {
+        foreach (var (id, level) in Levels)
+        {
+            if (level.Opaque != null)
+            {
+                root.AddRetained(id, level.Opaque, depth);
+            }
+        }
+    }
 }
 
 internal sealed record LevelState(int Version, Dictionary<int, byte[]>? Unread, byte[]? Opaque);

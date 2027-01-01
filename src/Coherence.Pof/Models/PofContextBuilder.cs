@@ -15,6 +15,7 @@ public sealed class PofContextBuilder
     private readonly Dictionary<int, Type> _owners = new();
     private PofStringEncoding _encoding;
     private int _referenceLimit;
+    private int _maxSequenceLength = 1_048_576;
 
     /// <summary>Choose the string encoding to use for writes. Readers accept either Java encoding.</summary>
     public PofContextBuilder WithStringEncoding(PofStringEncoding encoding)
@@ -24,6 +25,16 @@ public sealed class PofContextBuilder
             throw new ArgumentOutOfRangeException(nameof(encoding));
         }
         _encoding = encoding;
+        return this;
+    }
+
+    /// <summary>Limit each materialized object array or collection on reads and writes.</summary>
+    /// <param name="maxElements">A non-negative count. The default is 1,048,576 elements per sequence.</param>
+    public PofContextBuilder WithMaxSequenceLength(int maxElements)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxElements);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(maxElements, Array.MaxLength);
+        _maxSequenceLength = maxElements;
         return this;
     }
 
@@ -105,7 +116,7 @@ public sealed class PofContextBuilder
             throw new InvalidOperationException(
                 "Reference tracking and evolvable models require separate POF contexts.");
         }
-        return new(_registrations, _encoding, _referenceLimit);
+        return new(_registrations, _encoding, _referenceLimit, _maxSequenceLength);
     }
 
     private void EnsureAvailable(int typeId, Type type)

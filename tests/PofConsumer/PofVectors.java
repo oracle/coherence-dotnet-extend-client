@@ -33,6 +33,7 @@ public final class PofVectors {
             Files.write(Path.of(args[1]), vectors);
             PofModels.write(Path.of(args[1] + ".models"));
             PofReferences.write(Path.of(args[1] + ".refs"));
+            PofSequences.write(Path.of(args[1] + ".sequences"));
         } else {
             for (int i = 1; i < args.length; i++) {
                 var vectors = Files.readAllLines(Path.of(args[i]));
@@ -48,6 +49,7 @@ public final class PofVectors {
                 }
                 PofModels.verify(Path.of(args[i] + ".models"));
                 PofReferences.verify(Path.of(args[i] + ".refs"));
+                PofSequences.verify(Path.of(args[i] + ".sequences"));
                 System.out.println("Java verified " + values.length + " .NET vectors from " + args[i]);
             }
         }

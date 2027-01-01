@@ -9,6 +9,8 @@ using Oracle.Coherence.Pof;
 using Older = Model.v1;
 using Newer = Model.v2;
 
+namespace Oracle.Coherence.Tests.PofConsumer;
+
 internal static class InstrumentedModels
 {
     internal static void Edit(string input, string output, PofStringEncoding encoding)

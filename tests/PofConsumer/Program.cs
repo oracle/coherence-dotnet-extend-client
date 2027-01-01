@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using Oracle.Coherence.Pof;
+using Oracle.Coherence.Tests.PofConsumer;
 
 var assembly = typeof(PofScalar).Assembly;
 var identity = assembly.GetName();
@@ -49,6 +50,7 @@ Console.WriteLine($"{identity} matched {values.Length} decorated Java keys using
 
 PortableModels.Edit(args[0] + ".models", args[1] + ".models", encoding);
 ReferenceModels.Edit(args[0] + ".refs", args[1] + ".refs");
+SequenceModels.Edit(args[0] + ".sequences", args[1] + ".sequences", encoding);
 #if INSTRUMENTED_MODELS
 InstrumentedModels.Edit(args[2], args[3], encoding);
 #else

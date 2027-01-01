@@ -144,7 +144,7 @@ internal sealed class PofProperties(int typeId, int version)
             }
             else if (type >= 0)
             {
-                throw new InvalidDataException("An unmarked user type cannot occur inside a POF reference graph.");
+                cursor.ReadUnmarkedModel();
             }
         }
         switch (type)
@@ -207,24 +207,16 @@ internal sealed class PofProperties(int typeId, int version)
                 return;
             case PofTags.DateTime:
                 SkipIntegers(ref input, 3);
-                goto case PofTags.Time;
+                SkipTime(ref input);
+                return;
             case PofTags.Time:
-                SkipIntegers(ref input, 4);
-                int zone = ReadNonNegative(ref input);
-                if (zone == 2)
-                {
-                    SkipIntegers(ref input, 2);
-                }
-                else if (zone > 2)
-                {
-                    throw new InvalidDataException("Invalid POF time zone.");
-                }
+                SkipTime(ref input);
                 return;
             case PofTags.Array:
             case PofTags.Collection:
             case PofTags.UniformArray:
             case PofTags.UniformCollection:
-                SkipSequence(ref input, depth, type is PofTags.UniformArray or PofTags.UniformCollection);
+                SkipSequence(ref input, depth, type is PofTags.UniformArray or PofTags.UniformCollection, cursor);
                 return;
             case PofTags.Map:
             case PofTags.UniformKeysMap:
@@ -245,7 +237,49 @@ internal sealed class PofProperties(int typeId, int version)
         }
     }
 
-    private static void SkipSequence(ref ReadOnlySpan<byte> input, int depth, bool uniform)
+    private static void SkipTime(ref ReadOnlySpan<byte> input)
+    {
+        SkipIntegers(ref input, 4);
+        int zone = ReadNonNegative(ref input);
+        if (zone == 2)
+        {
+            SkipIntegers(ref input, 2);
+        }
+        else if (zone > 2)
+        {
+            throw new InvalidDataException("Invalid POF time zone.");
+        }
+    }
+
+    /// <summary>Index a non-uniform array or collection without invoking model constructors.</summary>
+    internal static int[] SequenceOffsets(ReadOnlySpan<byte> body, int depth, int limit, ReferenceCursor? cursor)
+    {
+        var input = body;
+        int count = ReadNonNegative(ref input);
+        // Every element has at least a tag. Check before allocating from an untrusted count.
+        if (count > limit)
+        {
+            throw new InvalidDataException($"POF sequence exceeds {limit} elements.");
+        }
+        if (count > input.Length)
+        {
+            throw new EndOfStreamException("Incomplete POF collection or array.");
+        }
+        var offsets = new int[count + 1];
+        offsets[0] = body.Length - input.Length;
+        for (int i = 0; i < count; i++)
+        {
+            SkipValue(ref input, depth + 1, cursor: cursor);
+            offsets[i + 1] = body.Length - input.Length;
+        }
+        if (!input.IsEmpty)
+        {
+            throw new InvalidDataException("Trailing data after a POF collection or array.");
+        }
+        return offsets;
+    }
+
+    private static void SkipSequence(ref ReadOnlySpan<byte> input, int depth, bool uniform, ReferenceCursor? cursor)
     {
         int? element = uniform ? ReadUniformType(ref input) : null;
         int count = ReadNonNegative(ref input);
@@ -260,7 +294,7 @@ internal sealed class PofProperties(int typeId, int version)
         }
         for (int i = 0; i < count; i++)
         {
-            SkipValue(ref input, depth + 1, element);
+            SkipValue(ref input, depth + 1, element, uniform ? null : cursor);
         }
     }
 
