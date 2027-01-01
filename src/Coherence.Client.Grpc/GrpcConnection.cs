@@ -165,10 +165,10 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 NamedCacheRequestType.EnsureCache => result.CacheId > 0,
                 NamedCacheRequestType.IsReady =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
-                    result.Message?.Is(BoolValue.Descriptor) == true,
+                    result.Message is { } ready && ready.Is(BoolValue.Descriptor),
                 NamedCacheRequestType.Put or NamedCacheRequestType.Remove =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
-                    result.Message?.Is(BytesValue.Descriptor) == true,
+                    result.Message is { } previous && previous.Is(BytesValue.Descriptor),
                 _ => result.CacheId == request.CacheId
             };
             if (result.Type != ResponseType.Message || !matches)
@@ -237,7 +237,7 @@ internal sealed class GrpcConnection : IAsyncDisposable
                     pending.Dispatched = true;
                     request = pending.Request;
                 }
-                await _call.RequestStream.WriteAsync(request).ConfigureAwait(false);
+                await _call.RequestStream.WriteAsync(request, _stop.Token).ConfigureAwait(false);
             }
         }
         catch (Exception error)

@@ -5,11 +5,17 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Grpc.Core;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Grpc;
+
+using Tangosol.Net;
+using Tangosol.Run.Xml;
+
+namespace GrpcInterop;
 
 internal static class MutualTls
 {
@@ -58,29 +64,15 @@ internal static class MutualTls
 
     internal static async Task VerifyAsync(string directory)
     {
-        var endpoint = new Uri("https://127.0.0.1:18846");
-        using var root = X509Certificate2.CreateFromPem(File.ReadAllText(Path.Combine(directory, "ca.pem")));
+        var endpoint = new UriBuilder(Uri.UriSchemeHttps, IPAddress.Loopback.ToString(), 18846).Uri;
+        using var root = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Path.Combine(directory, "ca.pem")));
         using var client = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(directory, "client.pfx"), null);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
         Task<ICoherenceSession> Connect(bool trust, bool identify) =>
-            Coherence.CreateBuilder().UseGrpc(endpoint, options => options.ConfigureTls = tls =>
-            {
-                if (trust)
-                {
-                    tls.CertificateChainPolicy = new X509ChainPolicy
-                    {
-                        TrustMode = X509ChainTrustMode.CustomRootTrust,
-                        CustomTrustStore = { root },
-                        // This single-use test CA has no revocation service.
-                        RevocationMode = X509RevocationMode.NoCheck
-                    };
-                }
-                if (identify)
-                {
-                    tls.ClientCertificates = new X509CertificateCollection { client };
-                }
-            }).ConnectAsync(deadline.Token);
+            Coherence.CreateBuilder().UseGrpc(endpoint, options =>
+                options.ConfigureTls = tls => Configure(tls, trust ? root : null, identify ? client : null))
+                .ConnectAsync(deadline.Token);
 
         foreach (var trust in new[] { false, true })
         {
@@ -104,5 +96,36 @@ internal static class MutualTls
         }
         await cache.RemoveAsync("key", deadline.Token);
         Console.WriteLine($"Mutual TLS passed on {Environment.Version}.");
+
+        using var config = File.OpenText("tests/GrpcInterop/extend.xml");
+        CacheFactory.Configure(XmlHelper.LoadXml(config), null);
+        try
+        {
+            const string name = "grpc-faults";
+            using var classic = CacheFactory.GetCache(name);
+            await LostConfirmation.VerifyAsync(endpoint, classic, name, tls => Configure(tls, root, client));
+        }
+        finally
+        {
+            CacheFactory.Shutdown();
+        }
+    }
+
+    private static void Configure(SslClientAuthenticationOptions tls, X509Certificate2? root, X509Certificate2? client)
+    {
+        if (root != null)
+        {
+            tls.CertificateChainPolicy = new X509ChainPolicy
+            {
+                TrustMode = X509ChainTrustMode.CustomRootTrust,
+                CustomTrustStore = { root },
+                // This single-use test CA has no revocation service.
+                RevocationMode = X509RevocationMode.NoCheck
+            };
+        }
+        if (client != null)
+        {
+            tls.ClientCertificates = new X509CertificateCollection { client };
+        }
     }
 }

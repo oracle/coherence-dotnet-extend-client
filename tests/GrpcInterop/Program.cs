@@ -7,6 +7,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Grpc.Core;
+using GrpcInterop;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Grpc;
@@ -27,13 +28,16 @@ if (args is ["tls", var certs])
     return;
 }
 
-var endpoint = new Uri("http://127.0.0.1:18846");
+var endpoint = new UriBuilder(Uri.UriSchemeHttp, IPAddress.Loopback.ToString(), 18846).Uri;
 try
 {
     Coherence.CreateBuilder().UseGrpc(endpoint, o => o.ConfigureTls = _ => { });
     throw new InvalidDataException("TLS options were ignored for an HTTP endpoint.");
 }
-catch (ArgumentException e) when (e.ParamName == "endpoint") { }
+catch (ArgumentException e) when (e.ParamName == "endpoint")
+{
+    Console.WriteLine("Rejected TLS options on a plaintext endpoint.");
+}
 
 var path = "tests/GrpcInterop/extend.xml";
 var init = GrpcProvider.CreateInit("", TimeSpan.FromSeconds(1));
@@ -115,7 +119,8 @@ try
             unused.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             try
             {
-                var unavailable = new Uri($"http://{unused.LocalEndPoint}");
+                var port = ((IPEndPoint)unused.LocalEndPoint!).Port;
+                var unavailable = new UriBuilder(Uri.UriSchemeHttps, IPAddress.Loopback.ToString(), port).Uri;
                 await using var fallback = await Coherence.CreateBuilder().UseGrpc(unavailable).ConnectAsync();
                 throw new InvalidDataException("The client connected despite an unavailable gRPC proxy.");
             }
@@ -125,7 +130,6 @@ try
             }
         }
         await VerifyCacheLifecycleAsync(endpoint, init, timeout);
-        await LostConfirmation.VerifyAsync(endpoint, classic, name);
         classic[key] = "classic";
         await using var extend = await Coherence.CreateBuilder().UseExtend(path).ConnectAsync();
         await using (var grpc = await Coherence.CreateBuilder()
@@ -151,7 +155,7 @@ try
                 Check(!(await typed.GetAsync(item)).Found, "Extend missed the gRPC removal");
             }));
             using var cancelled = new CancellationTokenSource();
-            cancelled.Cancel();
+            await cancelled.CancelAsync();
             try
             {
                 await remote.PutAsync(key, "cancelled", cancelled.Token);
@@ -200,7 +204,10 @@ static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, Time
         await cache.GetAsync("old", token);
         throw new InvalidDataException("A destroyed handle remained usable.");
     }
-    catch (InvalidOperationException) { }
+    catch (InvalidOperationException)
+    {
+        Check(cache.IsDestroyed == true, "Lost the destruction event");
+    }
     await cache.DisposeAsync();
     var next = await session.AcquireAsync(name, token);
     var replacement = new GrpcCache(session, context, name, next);

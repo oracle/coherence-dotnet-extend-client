@@ -49,7 +49,7 @@ public static class GrpcProvider
 
         var options = new GrpcOptions();
         configure?.Invoke(options);
-        var scope = options.Scope ?? throw new ArgumentNullException(nameof(options.Scope));
+        var scope = options.Scope ?? throw new ArgumentException("Scope cannot be null.", nameof(configure));
         var pof = options.PofConfiguration;
         var configureTls = options.ConfigureTls;
         if (configureTls != null && endpoint.Scheme != Uri.UriSchemeHttps)
@@ -169,7 +169,11 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
         get
         {
             var current = Volatile.Read(ref _binding);
-            return current.Connection.WasDestroyed(current.Id) ? true : current.Connection.IsOpen ? false : null;
+            if (current.Connection.WasDestroyed(current.Id))
+            {
+                return true;
+            }
+            return current.Connection.IsOpen ? false : null;
         }
     }
 

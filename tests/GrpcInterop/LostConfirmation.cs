@@ -6,30 +6,43 @@
  */
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Grpc;
 using ClassicCache = Tangosol.Net.INamedCache;
 
+namespace GrpcInterop;
+
 /// <summary>Delay real HTTP/2 responses while an independent Extend client observes the write.</summary>
 internal static class LostConfirmation
 {
-    public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name)
+    private const string CloseReconnect = "close-reconnect";
+    private const string Later = "later";
+
+    public static async Task VerifyAsync(Uri endpoint, ClassicCache classic, string name,
+        Action<SslClientAuthenticationOptions> tls)
     {
-        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", "close-reconnect" })
+        foreach (string fault in new[] { "cancel", "deadline", "disconnect", "dispose", CloseReconnect })
         {
-            await VerifyOneAsync(endpoint, classic, name, fault);
+            await VerifyOneAsync(endpoint, classic, name, fault, tls);
         }
     }
 
-    private static async Task VerifyOneAsync(Uri endpoint, ClassicCache classic, string name, string fault)
+    private static async Task VerifyOneAsync(Uri endpoint, ClassicCache classic, string name, string fault,
+        Action<SslClientAuthenticationOptions> tls)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = limit.Token;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        var uri = new Uri($"http://{listener.LocalEndpoint}");
-        var connecting = Coherence.CreateBuilder().UseGrpc(uri, o =>
-            o.RequestTimeout = TimeSpan.FromSeconds(fault == "deadline" ? 2 : 10)).ConnectAsync(token);
+        // Relay the encrypted stream unchanged. The endpoint and trust policy
+        // are the same as the direct mutual TLS test, only the port changes.
+        var uri = new UriBuilder(endpoint) { Port = ((IPEndPoint)listener.LocalEndpoint).Port }.Uri;
+        var connecting = Coherence.CreateBuilder().UseGrpc(uri, options =>
+        {
+            options.ConfigureTls = tls;
+            options.RequestTimeout = TimeSpan.FromSeconds(fault == "deadline" ? 2 : 10);
+        }).ConnectAsync(token);
         using var client = await listener.AcceptTcpClientAsync(token);
         using var proxy = new TcpClient();
         await proxy.ConnectAsync(IPAddress.Loopback, endpoint.Port, token);
@@ -40,9 +53,11 @@ internal static class LostConfirmation
         var requests = downstream.CopyToAsync(upstream, token);
         var responses = ForwardAsync(upstream, downstream, hold.Task, resume.Task, token);
         string key = Guid.NewGuid().ToString();
+        var session = await connecting;
+        Task? closing = null;
+        Task CloseAsync() => closing ??= session.DisposeAsync().AsTask();
         try
         {
-            await using var session = await connecting;
             var cache = await session.GetCacheAsync<string, string>(name, token);
             using var caller = new CancellationTokenSource();
             hold.SetResult();
@@ -51,18 +66,18 @@ internal static class LostConfirmation
             {
                 await Task.Delay(20, token);
             }
-            classic[key] = "later";
+            classic[key] = Later;
             if (fault == "cancel")
             {
-                caller.Cancel();
+                await caller.CancelAsync();
             }
             else if (fault == "dispose")
             {
-                await Task.WhenAll(session.DisposeAsync().AsTask(), session.DisposeAsync().AsTask()).WaitAsync(token);
+                await CloseAsync().WaitAsync(token);
             }
-            else if (fault is "disconnect" or "close-reconnect")
+            else if (fault is "disconnect" or CloseReconnect)
             {
-                client.Dispose();
+                client.Client.Shutdown(SocketShutdown.Both);
             }
 
             try
@@ -81,15 +96,15 @@ internal static class LostConfirmation
             }
 
             resume.SetResult();
-            if (fault is "disconnect" or "close-reconnect")
+            if (fault is "disconnect" or CloseReconnect)
             {
-                await CheckRecoveryAsync(listener, endpoint, session, cache, key, fault == "close-reconnect", token);
+                await CheckRecoveryAsync(listener, endpoint, cache, key, fault == CloseReconnect ? CloseAsync : null, token);
             }
-            else if (fault != "dispose" && (await cache.GetAsync(key, token)).Value != "later")
+            else if (fault != "dispose" && (await cache.GetAsync(key, token)).Value != Later)
             {
                 throw new InvalidDataException("A late confirmation interfered with a newer request.");
             }
-            if (!"later".Equals(classic[key]))
+            if (!Later.Equals(classic[key]))
             {
                 throw new InvalidDataException("The provider replayed an unconfirmed write.");
             }
@@ -98,37 +113,33 @@ internal static class LostConfirmation
         {
             await limit.CancelAsync();
             await Task.WhenAll(requests, responses).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await CloseAsync();
             classic.Remove(key);
         }
     }
 
-    private static async Task CheckRecoveryAsync(TcpListener listener, Uri endpoint, ICoherenceSession session,
-        INamedCache<string, string> cache, string key, bool close, CancellationToken token)
+    private static async Task CheckRecoveryAsync(TcpListener listener, Uri endpoint,
+        INamedCache<string, string> cache, string key, Func<Task>? close, CancellationToken token)
     {
         // No response to the new handshake until all callers are waiting.
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         var cancelled = cache.GetAsync(key, caller.Token);
         var reads = Enumerable.Range(0, 16).Select(_ => cache.GetAsync(key, token)).ToArray();
         using var replacement = await listener.AcceptTcpClientAsync(token);
-        caller.Cancel();
-        try
+        await caller.CancelAsync();
+        await ((Task)cancelled).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!cancelled.IsCanceled || token.IsCancellationRequested)
         {
-            await cancelled;
             throw new InvalidDataException("A cancelled caller did not stop waiting for the new stream.");
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
 
-        if (close)
+        if (close != null)
         {
-            await session.DisposeAsync().AsTask().WaitAsync(token);
-            foreach (var read in reads)
+            await close().WaitAsync(token);
+            await ((Task)Task.WhenAll(reads)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (token.IsCancellationRequested || reads.Any(read => !read.IsCanceled))
             {
-                try
-                {
-                    await read;
-                    throw new InvalidDataException("A read succeeded after closing during negotiation.");
-                }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                throw new InvalidDataException("Session disposal did not cancel every pending read.");
             }
             Console.WriteLine("Session disposal cancelled a shared reconnect.");
             return;
@@ -142,7 +153,7 @@ internal static class LostConfirmation
         try
         {
             var results = await Task.WhenAll(reads).WaitAsync(token);
-            if (listener.Pending() || results.Any(value => !value.Found || value.Value != "later"))
+            if (listener.Pending() || results.Any(value => !value.Found || value.Value != Later))
             {
                 throw new InvalidDataException("Concurrent reads did not share one replacement connection.");
             }
