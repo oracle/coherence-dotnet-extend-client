@@ -4,12 +4,13 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using System.Buffers.Binary;
 using Oracle.Coherence.Pof.Wire;
 
 namespace Oracle.Coherence.Pof;
 
 /// <summary>Encode and decode one raw POF scalar without a client or type registry.</summary>
-/// <remarks>Supported values are null, bool, byte, short, int, long and string.
+/// <remarks>Supported values are null, bool, byte, char, short, int, long, float, double and string.
 /// Use <see cref="PofBinary"/> separately for cache binary envelopes.</remarks>
 public static class PofScalar
 {
@@ -38,6 +39,10 @@ public static class PofScalar
                 PackedInteger.Encode(prefix, PofTags.Octet);
                 prefix[length++] = octet;
                 break;
+            case char unit:
+                PackedInteger.Encode(prefix, PofTags.Char);
+                length += WriteCodeUnit(unit, prefix[1..], escapeNull: false);
+                break;
             case short number:
                 PackedInteger.Encode(prefix, PofTags.Int16);
                 length += PackedInteger.Encode(prefix[1..], number);
@@ -49,6 +54,19 @@ public static class PofScalar
             case long number:
                 PackedInteger.Encode(prefix, PofTags.Int64);
                 length += PackedInteger.Encode(prefix[1..], number);
+                break;
+            // Java's floatToIntBits and doubleToLongBits use a canonical positive NaN.
+            case float number:
+                PackedInteger.Encode(prefix, PofTags.Float32);
+                BinaryPrimitives.WriteInt32BigEndian(prefix[1..],
+                    float.IsNaN(number) ? 0x7fc00000 : BitConverter.SingleToInt32Bits(number));
+                length += sizeof(float);
+                break;
+            case double number:
+                PackedInteger.Encode(prefix, PofTags.Float64);
+                BinaryPrimitives.WriteInt64BigEndian(prefix[1..],
+                    double.IsNaN(number) ? 0x7ff8000000000000L : BitConverter.DoubleToInt64Bits(number));
+                length += sizeof(double);
                 break;
             case string text:
                 PackedInteger.Encode(prefix, PofTags.CharString);
@@ -81,6 +99,12 @@ public static class PofScalar
             PofTags.Null => null,
             PofTags.Boolean => PackedInteger.Read<int>(ref payload) != 0,
             PofTags.Octet => ReadOctet(ref payload),
+            PofTags.Char => ReadCharacter(ref payload),
+            PofTags.Float32 => BinaryPrimitives.ReadSingleBigEndian(Take(ref payload, sizeof(float))),
+            PofTags.Float64 => BinaryPrimitives.ReadDoubleBigEndian(Take(ref payload, sizeof(double))),
+            PofTags.PositiveInfinity => double.PositiveInfinity,
+            PofTags.NegativeInfinity => double.NegativeInfinity,
+            PofTags.NaN => double.NaN,
             PofTags.Int16 => checked((short)PackedInteger.Read<int>(ref payload)),
             PofTags.Int32 => PackedInteger.Read<int>(ref payload),
             PofTags.Int64 => PackedInteger.Read<long>(ref payload),
@@ -113,22 +137,68 @@ public static class PofScalar
         int offset = 0;
         foreach (char unit in text)
         {
-            if (unit is >= (char)1 and <= (char)127)
-            {
-                bytes[offset++] = (byte)unit;
-            }
-            else if (unit <= 0x7ff)
-            {
-                bytes[offset++] = (byte)(0xc0 | (unit >> 6));
-                bytes[offset++] = (byte)(0x80 | (unit & 0x3f));
-            }
-            else
-            {
-                bytes[offset++] = (byte)(0xe0 | (unit >> 12));
-                bytes[offset++] = (byte)(0x80 | ((unit >> 6) & 0x3f));
-                bytes[offset++] = (byte)(0x80 | (unit & 0x3f));
-            }
+            offset += WriteCodeUnit(unit, bytes[offset..], escapeNull: true);
         }
+    }
+
+    // A POF char is a single UTF-16 code unit, including a possible unpaired surrogate.
+    // It differs from the modified string encoding in the treatment of NUL.
+    private static int WriteCodeUnit(char unit, Span<byte> bytes, bool escapeNull)
+    {
+        if (unit <= 127 && (unit != 0 || !escapeNull))
+        {
+            bytes[0] = (byte)unit;
+            return 1;
+        }
+        if (unit <= 0x7ff)
+        {
+            bytes[0] = (byte)(0xc0 | (unit >> 6));
+            bytes[1] = (byte)(0x80 | (unit & 0x3f));
+            return 2;
+        }
+        bytes[0] = (byte)(0xe0 | (unit >> 12));
+        bytes[1] = (byte)(0x80 | ((unit >> 6) & 0x3f));
+        bytes[2] = (byte)(0x80 | (unit & 0x3f));
+        return 3;
+    }
+
+    internal static char ReadCharacter(ref ReadOnlySpan<byte> payload)
+    {
+        byte first = ReadOctet(ref payload);
+        if (first < 0x80)
+        {
+            return (char)first;
+        }
+        if (first is < 0xc2 or >= 0xf0)
+        {
+            throw new InvalidDataException("Invalid POF character.");
+        }
+        byte second = ReadOctet(ref payload);
+        if ((second & 0xc0) != 0x80 || first == 0xe0 && second < 0xa0)
+        {
+            throw new InvalidDataException("Invalid POF character.");
+        }
+        if (first < 0xe0)
+        {
+            return (char)(((first & 0x1f) << 6) | (second & 0x3f));
+        }
+        byte third = ReadOctet(ref payload);
+        if ((third & 0xc0) != 0x80)
+        {
+            throw new InvalidDataException("Invalid POF character.");
+        }
+        return (char)(((first & 0x0f) << 12) | ((second & 0x3f) << 6) | (third & 0x3f));
+    }
+
+    private static ReadOnlySpan<byte> Take(ref ReadOnlySpan<byte> payload, int count)
+    {
+        if (payload.Length < count)
+        {
+            throw new EndOfStreamException("Incomplete POF scalar.");
+        }
+        var value = payload[..count];
+        payload = payload[count..];
+        return value;
     }
 
     private static byte ReadOctet(ref ReadOnlySpan<byte> payload)

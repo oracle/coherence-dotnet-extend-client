@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using Oracle.Coherence.Pof;
+using Oracle.Coherence.Tests.PofConsumer;
 
 var assembly = typeof(PofScalar).Assembly;
 var identity = assembly.GetName();
@@ -16,7 +17,9 @@ if (identity.Name != "Coherence.Pof" || Convert.ToHexString(identity.GetPublicKe
 }
 
 object?[] values = [null, true, false, (byte)127, (short)-1, 1, 0L, -12345, int.MinValue,
-    int.MaxValue, long.MinValue, long.MaxValue, "", "coherence", "a\0b🌍"];
+    int.MaxValue, long.MinValue, long.MaxValue, '\0', 'é', '\ud800', '\uffff',
+    0.125f, -0.0f, float.NaN, float.NegativeInfinity, 0.125, -0.0, double.NaN, double.PositiveInfinity,
+    "", "coherence", "a\0b🌍"];
 string[] reference = File.ReadAllLines(args[0]);
 if (reference.Length != values.Length)
 {
@@ -44,3 +47,15 @@ for (int i = 0; i < values.Length; i++)
     output.WriteLine(Convert.ToHexString(encoded));
 }
 Console.WriteLine($"{identity} matched {values.Length} decorated Java keys using {encoding}.");
+
+PortableModels.Edit(args[0] + ".models", args[1] + ".models", encoding);
+ReferenceModels.Edit(args[0] + ".refs", args[1] + ".refs");
+SequenceModels.Edit(args[0] + ".sequences", args[1] + ".sequences", encoding);
+#if INSTRUMENTED_MODELS
+InstrumentedModels.Edit(args[2], args[3], encoding);
+#else
+if (args.Length != 2)
+{
+    throw new InvalidOperationException("The generated model test was not compiled.");
+}
+#endif
