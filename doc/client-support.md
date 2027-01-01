@@ -42,12 +42,12 @@ The [release resolver](../tests/scripts/coherence-releases.py) selects the lates
 | Entry processing | Invoke and InvokeAll | Invoke with one key or a key collection | Extract, increment and multiply operate on existing entries. Explicit batches are atomic per entry and omit missing keys. A failure can leave some updates applied. |
 | Queries and aggregates | NamedCache requests | CacheService requests | Filters run on the server. A bounded query fails on overflow. Ordering sorts the complete bounded result locally. Scans use unordered server cookies and stop on disconnect. Count and long sum also work without a maintained registration. |
 | Entry events | Full filter listener | MapListener | Subscribers share a remote registration on the handle. Buffers are bounded. Key selection and transition predicates run locally. No priming, replay or automatic resubscription is promised. |
-| Near cache and ordered query view | Listener invalidation and bounded reads | Listener invalidation and bounded reads | Near-cache hits can lag notifications. A query view coalesces changes and refreshes the bounded result. It is not a transactional snapshot. Reopen the near cache or start a new view enumeration after a gap. |
+| Near cache and ordered query view | Listener invalidation and bounded reads | Listener invalidation and bounded reads | Near-cache hits can lag notifications. `WatchQueryAsync` coalesces changes and refreshes the bounded result. Concurrent writes can affect a snapshot. Reopen the near cache or start a new enumeration after a gap. |
 | Cache lifetime | Truncate from NamedCache v6, destroy by name, inferred peer destruction | Truncate and destroy by cache ID, explicit destruction event | Release affects the shared local handle. Destroy affects all users. Prevent concurrent destruction and recreation by other clients. `IsDestroyed` can be unknown after disconnection. |
 
 After connection loss, a subsequent cache operation can acquire a new binding. A dispatched write that loses confirmation raises `UncertainMutationException`. Inspect the affected state before retrying. Listener overflow, disconnect, truncate and destroy invalidate the stream. Rebuild dependent state explicitly.
 
-Topics, a full LINQ provider and automatic view recovery remain outside the typed preview.
+Topics and a full LINQ provider remain outside the typed preview.
 
 ## Qualification evidence
 
