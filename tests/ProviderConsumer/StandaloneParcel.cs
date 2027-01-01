@@ -26,6 +26,7 @@ internal static class StandaloneParcel
             .UseGrpc(endpoint, o => o.PofContext = registry).ConnectAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
+        await VerifyMapAsync(session, token);
         await using var cache = await session.GetCacheAsync<Asset, Parcel>($"grpc-pof-{Guid.NewGuid():N}", token);
         var key = new Asset { Name = "shipment", Number = 9_000_000_001L };
         var parcel = registry.Deserialize<Parcel>(File.ReadAllBytes(input))
@@ -54,6 +55,39 @@ internal static class StandaloneParcel
             await cache.RemoveAsync(key, token);
         }
         Console.WriteLine("Verified standalone gRPC composite key, typed model and processor without Coherence.dll.");
+    }
+
+    private static async Task VerifyMapAsync(ICoherenceSession session, CancellationToken token)
+    {
+        await using var cache = await session.GetCacheAsync<int, PofMap>($"grpc-map-{Guid.NewGuid():N}", token);
+        var value = new PofMap
+        {
+            [null] = null,
+            [42] = "int",
+            [42L] = "long",
+            ["nested"] = new PofMap { ["number"] = 9_000_000_001L }
+        };
+        try
+        {
+            await cache.PutAsync(1, value, token);
+            var stored = await cache.GetAsync(1, token);
+            var extracted = await cache.InvokeAsync(1, Processors.Extract(Extractors.Identity<PofMap>()), token);
+            foreach (var result in new[] { stored, extracted })
+            {
+                if (!result.Found || result.Value is not { Count: 4 } map ||
+                    !map.TryGetValue(null, out var present) || present != null ||
+                    map[42] is not "int" || map[42L] is not "long" ||
+                    map["nested"] is not PofMap nested || nested["number"] is not 9_000_000_001L)
+                {
+                    throw new InvalidDataException("Lost a null mapping, numeric key type or nested POF map.");
+                }
+            }
+        }
+        finally
+        {
+            await cache.RemoveAsync(1, token);
+        }
+        Console.WriteLine("Verified nullable and typed POF map keys through standalone gRPC and a Java processor.");
     }
 
     private static async Task VerifyOptionsAsync(Uri endpoint, PofContext registry)

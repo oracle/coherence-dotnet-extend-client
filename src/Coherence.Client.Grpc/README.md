@@ -102,7 +102,7 @@ await using var session = await Coherence.CreateBuilder()
     .ConnectAsync();
 ```
 
-When updating a newer model, edit the object returned by the cache to preserve unknown fields and hierarchy levels. The standalone codec supports scalars, registered models, object arrays and lists. It can preserve unknown wire data without interpreting it.
+When updating a newer model, edit the object returned by the cache to preserve unknown fields and hierarchy levels. The standalone codec supports scalars, registered models, object arrays, lists and non-uniform `PofMap` values with nullable scalar keys. It can preserve unknown wire data without interpreting it.
 
 For existing classic models, reference `Coherence.Client.Extend` as well and set `GrpcOptions.PofConfiguration` to your POF XML file or resource. Only this explicit option loads the classic adapter. The transport remains gRPC. Applications that previously relied on automatic discovery of their classic registry must now select that XML explicitly. Supplying both options fails during configuration. Requesting XML without the adapter fails before opening a connection.
 
