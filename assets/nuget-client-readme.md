@@ -98,11 +98,40 @@ await foreach (var change in subscription.ReadAllAsync(cancellationToken))
 }
 ```
 
-Registration waits for the server to acknowledge the first listener on the handle. Each subscription receives full entry changes in proxy arrival order. `OldValue.Found` is false for inserts and `NewValue.Found` is false for deletes. These flags distinguish a missing mapping from a stored null or zero. `IsSynthetic` and `IsExpired` reflect the flags supplied by the server. This preview subscribes to all entries and has no priming, key selection, filter selection or versioned replay.
+Registration waits for the server to acknowledge the first listener on the handle. Each subscription receives full entry changes in proxy arrival order. `OldValue.Found` is false for inserts and `NewValue.Found` is false for deletes. These flags distinguish a missing mapping from a stored null or zero. `IsSynthetic` and `IsExpired` reflect the flags supplied by the server. The remote listener receives all entries. Priming and versioned replay remain outside this preview.
 
 Use one reader per subscription. Cancelling a read leaves its subscription active. Always dispose the subscription when finished. Disposing the last subscriber waits for removal on a live connection. Releasing the handle ends its subscriptions. Closing the session retires the connection and cancels any pending listener acknowledgements.
 
 A slow reader has its own bounded queue. Overflow fails only that subscription. Losing the connection, destroying the cache or truncating it fails the affected subscriptions. In each case `ReadAllAsync` and `Completion` report an `IOException` and discard unread events. Subscribe again explicitly and rebuild dependent state after a gap. A subsequent cache operation can reconnect without restoring a listener. An unconfirmed listener change retires the Extend cache channel or the gRPC session stream to prevent a stale registration from reaching a replacement subscriber.
+
+### Selecting keys and changes in filter membership
+
+Use `ForKey` and `SelectTransitions` together or independently. For example, watch order 42 as it enters or leaves the paid set.
+
+```csharp
+await using var changes = await orders.SubscribeAsync(cancellationToken: cancellationToken);
+var paidChanges = changes.ReadAllAsync(cancellationToken)
+    .ForKey(42L)
+    .SelectTransitions((key, status) => status == "paid");
+
+await foreach (var transition in paidChanges)
+{
+    Console.WriteLine($"{transition.Change.Key} {transition.Kind} ({transition.Change.Kind})");
+}
+```
+
+The predicate runs when the reader advances, once per present mapping, old value first. It receives stored nulls and defaults. Missing mappings never match.
+
+| OldMatches | NewMatches | Result |
+| --- | --- | --- |
+| false | true | `Entered` |
+| true | true | `Within` |
+| true | false | `Left` |
+| false | false | No output |
+
+`Change` retains the original entry event, including expiry and both values. There is no initial event for an existing key. `ForKey` uses default .NET equality unless you supply an `IEqualityComparer<TKey>`. Use equality consistent with the cache's keys.
+
+Both operators run locally after decoding. Every incoming change counts against the subscription's capacity, even when the selection excludes it. A comparer or predicate exception ends that enumeration and passes through to the reader. Dispose the subscription and rebuild dependent state if a change could have been missed.
 
 ### Caching reads locally
 
