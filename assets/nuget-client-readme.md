@@ -50,7 +50,9 @@ A failed precondition returns `false`. A server rejection raises an error. A los
 
 ## Session POF registrations
 
-Each session builds a private copy of the application's POF configuration at connection time. To replace that configuration, supply a POF XML resource with `UsePof`. Include the Coherence system types in your resource. You can also add individual types to the registry.
+The gRPC provider uses `Coherence.Pof` directly. Pass a standalone registry through `GrpcOptions.PofContext`, or install `Coherence.Client.Extend` and explicitly set `GrpcOptions.PofConfiguration` to use legacy XML models. Select only one option. The gRPC transport is the same in either case.
+
+Each Extend session builds a private copy of the application's POF configuration at connection time. To replace that configuration, supply a POF XML resource with `UsePof`. Include the Coherence system types in your resource. You can also add individual types to the registry.
 
 ```csharp
 await using var session = await Coherence.CreateBuilder()

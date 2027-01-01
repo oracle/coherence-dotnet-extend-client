@@ -72,17 +72,21 @@ public static class GrpcProvider
         ValidateInterval(heartbeat, nameof(options.HeartbeatInterval));
         return builder.UseProvider(async token =>
         {
-            var context = pof == null ? CreateCodec(models) : FromClassicConfiguration(pof);
             var init = CreateInit(scope, heartbeat);
             Task<GrpcConnection> Open(CancellationToken ct) =>
                 GrpcConnection.ConnectAsync(endpoint, init, timeout, ct, configureTls);
-            var connection = await Open(token).ConfigureAwait(false);
-            return new GrpcSession(connection, context, Open);
+            return await OpenSessionAsync(Open, token, models, pof).ConfigureAwait(false);
         });
     }
 
-    internal static CacheCodec CreateCodec(PofContext? models = null) =>
-        new StandaloneCodec(models ?? PofContext.CreateBuilder().Build());
+    internal static async Task<GrpcSession> OpenSessionAsync(Func<CancellationToken, Task<GrpcConnection>> open,
+        CancellationToken token, PofContext? models = null, string? configuration = null)
+    {
+        var context = configuration == null
+            ? new StandaloneCodec(models ?? PofContext.CreateBuilder().Build())
+            : FromClassicConfiguration(configuration);
+        return new GrpcSession(await open(token).ConfigureAwait(false), context, open);
+    }
 
     // Only an explicit XML request can load this fixed, signed adapter. A pure
     // gRPC application never probes for the classic provider or changes transport.
@@ -158,7 +162,9 @@ internal sealed class GrpcSession(GrpcConnection initial, CacheCodec context,
     }
 
     public async Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token) =>
-        new GrpcCache(this, context, name, await AcquireAsync(name, token).ConfigureAwait(false));
+        CreateCache(name, await AcquireAsync(name, token).ConfigureAwait(false));
+
+    internal GrpcCache CreateCache(string name, Binding binding) => new(this, context, name, binding);
 
     public async ValueTask DisposeAsync()
     {

@@ -16,10 +16,12 @@ The fixture packs the Release outputs once, then builds four copies of the [cons
 | --- | --- |
 | `Coherence.Client` | The shared API loads without a provider and requires an explicit selection. |
 | `Coherence.Client.Extend` | Extend works with its classic dependency and no gRPC packages. |
-| `Coherence.Client.Grpc` | gRPC works without the Extend provider. It still needs `Coherence.dll` for the classic POF codec. |
+| `Coherence.Client.Grpc` | The standalone gRPC consumer restores without `Coherence.dll` or the Extend provider. It also rejects XML without the adapter and conflicting registration options. |
 | Both providers | Each provider can read a mapped null, update the other provider's entry and remove it after a local release. |
 
 The test checks the restored dependency graph, copied assemblies, public key tokens, XML documentation and symbol packages. The public package applications use the plaintext loopback fixture. The separate interoperability harness also tests mutual TLS. No package is published.
+
+The [gRPC-only application](../ProviderConsumer/StandaloneParcel.cs) uses an older generated model with a composite key. It reads a newer Java parcel, edits it through gRPC and checks the processor and query responses. Java verifies that the unknown fields and hierarchy levels survived. The dual-provider interoperability harness separately exercises the explicit classic XML path.
 
 The [stock update example](../ProviderConsumer/Stock.cs) compiles against the shared API alone. The dual-provider consumer calls it twice, swapping the writer and reader. It checks that an atomic increment, its update event, a bounded query and a one-shot aggregate agree.
 

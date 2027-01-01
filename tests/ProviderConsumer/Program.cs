@@ -51,6 +51,8 @@ Console.WriteLine("Verified a packaged processor, listener, query and aggregate 
 await RoundTripAsync(extend, extend);
 #elif GRPC
 await RoundTripAsync(grpc, grpc);
+await Stock.VerifyAsync(grpc, grpc);
+await StandaloneParcel.VerifyAsync(new Uri(args[1]), args[2], args[3]);
 #endif
 
 // The same application method must compile and work with either provider alone.

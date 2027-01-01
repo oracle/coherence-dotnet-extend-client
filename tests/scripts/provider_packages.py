@@ -22,7 +22,7 @@ PROFILES = {
 }
 
 
-def build_consumers(work):
+def build_consumers(work, standalone):
     """Use the Release outputs already built by GrpcInterop, without a global NuGet source."""
     feed = work / "feed"
     for name in ("Coherence", POF, API, EXTEND, GRPC):
@@ -37,16 +37,19 @@ def build_consumers(work):
     for profile in PROFILES:
         app = work / profile
         shutil.copytree(ROOT / "tests/ProviderConsumer", app, ignore=shutil.ignore_patterns("bin", "obj"))
+        if profile == "GRPC":
+            shutil.copyfile(standalone, app / standalone.name)
         subprocess.run(["dotnet", "build", "-c", "Release", "--source", feed, "-m:1",
                         f"-p:RestorePackagesPath={work / 'cache' / profile}", f"-p:ClientProfile={profile}",
                         f"-p:ClientVersion={versions[API]}"], cwd=app, check=True)
         check_restore(app, profile, PROFILES[profile])
 
 
-def exercise_consumers(work, tfm):
+def exercise_consumers(work, tfm, java_parcel, edited):
     """Run each public package combination outside the project-reference harness."""
     for profile in PROFILES:
         output = work / profile / "bin/Release" / tfm
+        args = [java_parcel, edited] if profile == "GRPC" else []
         subprocess.run(["dotnet", "ProviderConsumer.dll", ROOT / "tests/GrpcInterop/extend.xml",
-                        "http://127.0.0.1:18846"], cwd=output, check=True)
+                        "http://127.0.0.1:18846", *args], cwd=output, check=True)
         print(f"Verified {profile} NuGet consumer on {tfm}", flush=True)
