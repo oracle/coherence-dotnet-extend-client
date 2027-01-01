@@ -221,7 +221,7 @@ internal sealed class PofProperties(int typeId, int version)
             case PofTags.Map:
             case PofTags.UniformKeysMap:
             case PofTags.UniformMap:
-                SkipMap(ref input, depth, type);
+                SkipMap(ref input, depth, type, cursor);
                 return;
             case PofTags.SparseArray:
             case PofTags.UniformSparseArray:
@@ -251,19 +251,29 @@ internal sealed class PofProperties(int typeId, int version)
         }
     }
 
-    /// <summary>Index a non-uniform array or collection without invoking model constructors.</summary>
-    internal static int[] SequenceOffsets(ReadOnlySpan<byte> body, int depth, int limit, ReferenceCursor? cursor)
+    internal static void CheckSequenceLength(int size, int limit, bool map)
+    {
+        // A map entry has two tagged values. Also leave room in the offset
+        // table for the end of the container, even with a very high limit.
+        int capacity = map ? (Array.MaxLength - 1) / 2 : Array.MaxLength - 1;
+        if (size > limit || size > capacity)
+        {
+            throw new InvalidDataException("POF container exceeds its size limit.");
+        }
+    }
+
+    /// <summary>Index a non-uniform array, collection or map without invoking model constructors.</summary>
+    internal static int[] SequenceOffsets(ReadOnlySpan<byte> body, int depth, int limit, ReferenceCursor? cursor,
+        bool map)
     {
         var input = body;
-        int count = ReadNonNegative(ref input);
-        // Every element has at least a tag. Check before allocating from an untrusted count.
-        if (count > limit)
-        {
-            throw new InvalidDataException($"POF sequence exceeds {limit} elements.");
-        }
+        int size = ReadNonNegative(ref input);
+        CheckSequenceLength(size, limit, map);
+        int count = map ? 2 * size : size;
+        // Every value has at least a tag. Check before allocating from an untrusted count.
         if (count > input.Length)
         {
-            throw new EndOfStreamException("Incomplete POF collection or array.");
+            throw new EndOfStreamException("Incomplete POF container.");
         }
         var offsets = new int[count + 1];
         offsets[0] = body.Length - input.Length;
@@ -274,7 +284,7 @@ internal sealed class PofProperties(int typeId, int version)
         }
         if (!input.IsEmpty)
         {
-            throw new InvalidDataException("Trailing data after a POF collection or array.");
+            throw new InvalidDataException("Trailing data after a POF container.");
         }
         return offsets;
     }
@@ -298,10 +308,11 @@ internal sealed class PofProperties(int typeId, int version)
         }
     }
 
-    private static void SkipMap(ref ReadOnlySpan<byte> input, int depth, int type)
+    private static void SkipMap(ref ReadOnlySpan<byte> input, int depth, int type, ReferenceCursor? cursor)
     {
         int? keys = type == PofTags.Map ? null : ReadUniformType(ref input);
         int? values = type == PofTags.UniformMap ? ReadUniformType(ref input) : null;
+        var references = type == PofTags.Map ? cursor : null;
         int entries = ReadNonNegative(ref input);
         if (entries > input.Length / 2)
         {
@@ -309,8 +320,8 @@ internal sealed class PofProperties(int typeId, int version)
         }
         for (int i = 0; i < entries; i++)
         {
-            SkipValue(ref input, depth + 1, keys);
-            SkipValue(ref input, depth + 1, values);
+            SkipValue(ref input, depth + 1, keys, references);
+            SkipValue(ref input, depth + 1, values, references);
         }
     }
 

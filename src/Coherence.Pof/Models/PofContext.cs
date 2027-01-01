@@ -32,7 +32,7 @@ public sealed class PofContext
     /// <summary>Start an independent type registry with standard UTF-8 writes.</summary>
     public static PofContextBuilder CreateBuilder() => new();
 
-    /// <summary>Encode a model, scalar or sequence without a cache envelope.</summary>
+    /// <summary>Encode a model, scalar, sequence or map without a cache envelope.</summary>
     public byte[] Serialize(object? value)
     {
         var graph = new WriteGraph(_referenceLimit);
@@ -44,13 +44,13 @@ public sealed class PofContext
         return payload;
     }
 
-    /// <summary>Decode one model, scalar or sequence. Only registered model types can be instantiated.</summary>
+    /// <summary>Decode one model, scalar, sequence or map. Only registered model types can be instantiated.</summary>
     public object? Deserialize(ReadOnlySpan<byte> payload)
     {
         // Retained fields must never alias a caller-owned receive buffer.
         var input = payload;
         int id = PackedInteger.Read<int>(ref input);
-        if (id is PofTags.Array or PofTags.Collection or PofTags.Identity or PofTags.Reference)
+        if (id is PofTags.Array or PofTags.Collection or PofTags.Map or PofTags.Identity or PofTags.Reference)
         {
             var references = _referenceLimit == 0 ? null : new List<IPortableObject>();
             return ReadValue(payload.ToArray(), 0, references);
@@ -76,7 +76,7 @@ public sealed class PofContext
         PofProperties.CheckDepth(depth);
         var input = payload.Span;
         int typeId = PackedInteger.Read<int>(ref input);
-        if (typeId is PofTags.Array or PofTags.Collection)
+        if (typeId is PofTags.Array or PofTags.Collection or PofTags.Map)
         {
             return ReadSequence(payload[(payload.Length - input.Length)..], typeId, depth, references);
         }
@@ -142,10 +142,14 @@ public sealed class PofContext
         var cursor = references == null ? null : new ReferenceCursor(references.Count, _referenceLimit);
         // Delimit the entire sequence before constructing any of its models. A reference-
         // enabled reader can also consume ordinary by-value sequences from peers.
-        int[] offsets = PofProperties.SequenceOffsets(body.Span, depth, _maxSequenceLength, cursor);
+        int[] offsets = PofProperties.SequenceOffsets(body.Span, depth, _maxSequenceLength, cursor, tag == PofTags.Map);
         if (cursor?.IsByValue == true)
         {
             references = null;
+        }
+        if (tag == PofTags.Map)
+        {
+            return ReadMap(body, offsets, depth, references);
         }
         int count = offsets.Length - 1;
         if (tag == PofTags.Array)
@@ -165,6 +169,23 @@ public sealed class PofContext
         return list;
 
         object? ReadElement(int i) => ReadValue(body[offsets[i]..offsets[i + 1]], depth + 1, references);
+    }
+
+    private PofMap ReadMap(ReadOnlyMemory<byte> body, int[] offsets, int depth, List<IPortableObject>? references)
+    {
+        var map = new PofMap();
+        // Never run a user type's constructor or equality methods to resolve a map key.
+        for (int i = 0; i < offsets.Length - 1; i += 2)
+        {
+            map.Reserve(PofScalar.Deserialize(body.Span[offsets[i]..offsets[i + 1]]));
+        }
+        // Use the same table as the containing model and visit values in wire order.
+        for (int i = 1; i < offsets.Length - 1; i += 2)
+        {
+            var value = ReadValue(body[offsets[i]..offsets[i + 1]], depth + 1, references);
+            map.SetValueAt(i / 2, value);
+        }
+        return map;
     }
 
     private void ReadHierarchy(IEvolvablePortableObject instance, PofProperties root,
@@ -213,21 +234,29 @@ public sealed class PofContext
         return evolution;
     }
 
-    private byte[] WriteSequence(IReadOnlyList<object?> sequence, int tag, int depth, WriteGraph graph)
+    private byte[] WriteSequence<T>(IReadOnlyCollection<T> sequence, int tag, int depth, WriteGraph graph)
     {
-        if (sequence.Count > _maxSequenceLength)
-        {
-            throw new InvalidDataException($"POF sequence exceeds {_maxSequenceLength} elements.");
-        }
+        PofProperties.CheckSequenceLength(sequence.Count, _maxSequenceLength, tag == PofTags.Map);
         graph.BeginSequence(sequence);
         try
         {
             var output = new ArrayBufferWriter<byte>();
             output.Advance(PackedInteger.Encode(output.GetSpan(1), tag));
             output.Advance(PackedInteger.Encode(output.GetSpan(5), sequence.Count));
-            foreach (var element in sequence)
+            if (sequence is PofMap map)
             {
-                output.Write(WriteValue(element, depth + 1, graph));
+                foreach (var (key, value) in map)
+                {
+                    output.Write(WriteValue(key, depth + 1, graph));
+                    output.Write(WriteValue(value, depth + 1, graph));
+                }
+            }
+            else
+            {
+                foreach (var element in sequence)
+                {
+                    output.Write(WriteValue(element, depth + 1, graph));
+                }
             }
             return output.WrittenSpan.ToArray();
         }
@@ -246,6 +275,10 @@ public sealed class PofContext
     internal byte[] WriteValue(object? value, int depth, WriteGraph graph)
     {
         PofProperties.CheckDepth(depth);
+        if (value is PofMap map)
+        {
+            return WriteSequence(map, PofTags.Map, depth, graph);
+        }
         if (value is object?[] array && value.GetType() == typeof(object[]))
         {
             return WriteSequence(array, PofTags.Array, depth, graph);

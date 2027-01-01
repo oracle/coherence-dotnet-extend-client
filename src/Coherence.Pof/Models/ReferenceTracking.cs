@@ -22,7 +22,7 @@ internal sealed class WriteGraph(int limit)
         _activeSequences ??= new(ReferenceEqualityComparer.Instance);
         if (!_activeSequences.Add(sequence))
         {
-            throw new NotSupportedException("POF object arrays and collections cannot refer to themselves.");
+            throw new NotSupportedException("POF object arrays, collections and maps cannot refer to themselves.");
         }
     }
 
@@ -79,7 +79,7 @@ internal sealed class WriteGraph(int limit)
 /// </remarks>
 internal sealed class ReferenceCursor(int count, int limit)
 {
-    // A root array or collection has no mode marker. Its first user type determines
+    // A root container has no mode marker. Its first user type determines
     // the mode. Never mix unmarked user types and numbered definitions in one graph.
     internal bool IsByValue { get; private set; }
 
