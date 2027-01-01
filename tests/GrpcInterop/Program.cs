@@ -181,6 +181,8 @@ try
             await CheckConditionalAsync(grpc, extend);
             await CheckAggregationAsync(grpc, extend);
             await CacheQueryInterop.VerifyAsync(extend, grpc);
+            await Tangosol.Client.ProcessorChecks.VerifyAsync(extend, grpc);
+            Console.WriteLine("Verified single-key POF processors across providers.");
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
             Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
@@ -384,6 +386,8 @@ static async Task RoundTripParcel(ICoherenceSession extend, ICoherenceSession gr
         var sameKey = new Model.Asset { Name = key.Name, Number = key.Number };
         foreach (var cache in new[] { first, second })
         {
+            var current = await cache.InvokeAsync(sameKey, Processors.Extract(Extractors.Identity<Model.Parcel>()));
+            Check(current.Found && current.Value?.Name == "updated", "Processor lost the composite key or parcel");
             var row = (await cache.QueryAsync(Filters.Always<Model.Parcel>(), 1)).Single();
             Check(row.Key.Number == key.Number && row.Key.Name == key.Name && row.Value.Name == "updated",
                 "A query lost the composite key or generated model");

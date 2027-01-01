@@ -119,6 +119,31 @@ var matches = await amounts.QueryOrderedAsync(range, 1000,
 
 To filter by a Java property, use a single server-side name such as `Extractors.Property<Address, string>("city")`. Call `AddIndexAsync(extractor, ordered: true)` to request an index in natural order. Indexes affect the whole cache. Only the owner should call `RemoveIndexAsync(extractor)`. A lost reply after dispatch raises `UncertainMutationException`. The client never replays index changes.
 
+### Processing one entry
+
+Use `InvokeAsync` to read a projection or update an existing counter on its storage member. Both providers use the same Java entry processors.
+
+```csharp
+using Oracle.Coherence.Client.Processing;
+using Oracle.Coherence.Client.Query;
+
+var stock = await session.GetCacheAsync<string, long>("stock");
+var decrement = Processors.Increment(-1, returnPrevious: true);
+var previous = await stock.InvokeAsync("part-17", decrement);
+if (previous.Found)
+{
+    Console.WriteLine($"Previous stock was {previous.Value}");
+}
+
+var addresses = await session.GetCacheAsync<string, Address>("addresses");
+var city = Processors.Extract(Extractors.Property<Address, string?>("city"));
+var result = await addresses.InvokeAsync("billing", city);
+```
+
+The presence check and the processor run in one server invocation. A missing key returns `Found == false` without inserting a mapping. A null projection still has `Found == true`. Use a nullable result type when the property can be null.
+
+`Increment` and `Multiply` operate on signed 64-bit values using Java long arithmetic. They return the updated value unless you request the previous one. If a mutation loses confirmation after dispatch, reconcile the value before retrying. The client raises `UncertainMutationException` and never automatically replays the operation.
+
 ### Scanning a large cache
 
 ```csharp
