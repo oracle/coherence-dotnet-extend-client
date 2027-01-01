@@ -43,6 +43,9 @@ await using var grpc = await Coherence.CreateBuilder().UseGrpc(new Uri(args[1]))
 #if BOTH
 await RoundTripAsync(extend, grpc);
 await RoundTripAsync(grpc, extend);
+await Stock.VerifyAsync(extend, grpc);
+await Stock.VerifyAsync(grpc, extend);
+Console.WriteLine("Verified a packaged processor, listener, query and aggregate in both directions.");
 #elif EXTEND
 await RoundTripAsync(extend, extend);
 #elif GRPC

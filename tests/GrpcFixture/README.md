@@ -21,6 +21,8 @@ The fixture packs the Release outputs once, then builds four copies of the [cons
 
 The test checks the restored dependency graph, copied assemblies, public key tokens, XML documentation and symbol packages. The public package applications use the plaintext loopback fixture. The separate interoperability harness also tests mutual TLS. No package is published.
 
+The [stock update example](../ProviderConsumer/Stock.cs) compiles against the shared API alone. The dual-provider consumer calls it twice, swapping the writer and reader. It checks that an atomic increment, its update event, a bounded query and a one-shot aggregate agree.
+
 ## What the test exercises
 
 * Invoke scalar and portable-model extractors, distinguish stored null from absence and race atomic 64-bit updates across providers. Cancel a gRPC increment after classic Extend observes the change and verify there is no replay.
