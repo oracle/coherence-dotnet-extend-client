@@ -8,6 +8,7 @@ using System.Text;
 using System.Xml;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Oracle.Coherence.Tools.ClientApi;
 
 string[] packages = ["Coherence.Client", "Coherence.Client.Extend", "Coherence.Client.Grpc", "Coherence.Pof"];
 try

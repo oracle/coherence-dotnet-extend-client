@@ -8,6 +8,8 @@ using System.Text;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 
+namespace Oracle.Coherence.Tools.ClientApi;
+
 // The compiler emits XML for internal code and generated messages too.
 // Match comments to public metadata before rendering them.
 internal sealed class PackageReference
@@ -63,26 +65,21 @@ internal sealed class PackageReference
         page.AppendLine($"## {_name}\n");
         foreach (var type in types)
         {
-            AppendType(page, type);
+            var title = (type.IsStatic ? "static " : "") + type.ToDisplayString(TitleFormat);
+            page.AppendLine($"### `{title}`\n");
+            Describe(page, type);
+            foreach (var contract in type.Interfaces)
+            {
+                page.AppendLine($"Implements `{contract.ToDisplayString()}`.\n");
+            }
+            foreach (var member in type.GetMembers().Where(IsPublicMember)
+                         .OrderBy(m => m.GetDocumentationCommentId(), StringComparer.Ordinal))
+            {
+                page.AppendLine($"```csharp\n{member.ToDisplayString(MemberFormat)}\n```\n");
+                Describe(page, member);
+            }
         }
         Console.WriteLine($"{_label} · {types.Length} public types");
-    }
-
-    private void AppendType(StringBuilder page, INamedTypeSymbol type)
-    {
-        var title = (type.IsStatic ? "static " : "") + type.ToDisplayString(TitleFormat);
-        page.AppendLine($"### `{title}`\n");
-        Describe(page, type);
-        foreach (var contract in type.Interfaces)
-        {
-            page.AppendLine($"Implements `{contract.ToDisplayString()}`.\n");
-        }
-        foreach (var member in type.GetMembers().Where(IsPublicMember)
-                     .OrderBy(m => m.GetDocumentationCommentId(), StringComparer.Ordinal))
-        {
-            page.AppendLine($"```csharp\n{member.ToDisplayString(MemberFormat)}\n```\n");
-            Describe(page, member);
-        }
     }
 
     private void Describe(StringBuilder page, ISymbol symbol)
