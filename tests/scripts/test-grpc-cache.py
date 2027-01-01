@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+from provider_packages import build_consumers, exercise_consumers
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/GrpcFixture"
 MODELS = ROOT / "tests/PortableTypes"
@@ -44,7 +46,7 @@ def prepare(version, out):
     return cp
 
 
-def exercise(cp, out, tls):
+def exercise(cp, out, tls, consumers):
     client = CLIENT / "bin/Release"
     settings = []
     if tls:
@@ -84,6 +86,7 @@ def exercise(cp, out, tls):
                 result = out / f"{tfm}.pof"
                 run("dotnet", app, out / "java.pof", result)
                 run("java", "-cp", cp, "sample.Interop", "verify", result)
+                exercise_consumers(consumers, tfm)
     except BaseException:
         print(log.read_text(errors="replace"), file=sys.stderr)
         raise
@@ -102,13 +105,17 @@ def main():
     releases = json.loads(os.environ.get("COHERENCE_RELEASES") or subprocess.check_output([sys.executable, resolver]))
     # The shared resolver ends with the active YY.MM release and mainline.
     stable, snapshot = (row["version"] for row in releases[-2:])
-    for version in (stable, snapshot):
-        print(f"Testing CacheService on Coherence CE {version}", flush=True)
-        with tempfile.TemporaryDirectory() as work:
-            out = Path(work)
+    with tempfile.TemporaryDirectory() as work:
+        consumers = Path(work).resolve() / "consumers"
+        for index, version in enumerate((stable, snapshot)):
+            print(f"Testing CacheService on Coherence CE {version}", flush=True)
+            out = Path(work) / str(index)
+            out.mkdir()
             cp = prepare(version, out)
-            exercise(cp, out, tls=False)
-            exercise(cp, out, tls=True)
+            if index == 0:
+                build_consumers(consumers)
+            exercise(cp, out, tls=False, consumers=consumers)
+            exercise(cp, out, tls=True, consumers=consumers)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,19 @@ python3 tests/scripts/test-grpc-cache.py
 
 The script uses the active YY.MM release and the snapshot at the end of the [CE release matrix](../scripts/coherence-releases.py). For each exact Maven version, it instruments both generations of the Java model, generates C# from the older generation and starts a single Java member with two proxies over the same POF-backed data. It runs both .NET targets, asks the newer Java model to read the result and stops the member. The six-line Extend matrix runs independently.
 
+## Packaged applications
+
+The fixture packs the Release outputs once, then builds four copies of the [consumer](../ProviderConsumer) outside the source tree. Each copy has an empty NuGet cache and restores only from the temporary feed. Both target frameworks use the same application code.
+
+| Direct references | Checks |
+| --- | --- |
+| `Coherence.Client` | The shared API loads without a provider and requires an explicit selection. |
+| `Coherence.Client.Extend` | Extend works with its classic dependency and no gRPC packages. |
+| `Coherence.Client.Grpc` | gRPC works without the Extend provider. It still needs `Coherence.dll` for the classic POF codec. |
+| Both providers | Each provider can read a mapped null, update the other provider's entry and remove it after a local release. |
+
+The test checks the restored dependency graph, copied assemblies, public key tokens, XML documentation and symbol packages. The public package applications use the plaintext loopback fixture. The separate interoperability harness also tests mutual TLS. No package is published.
+
 ## What the test exercises
 
 * Return an immediate HTTP 401 from an in-process handler. Verify that connection startup preserves the gRPC authentication status even if the response arrives before the first write.
