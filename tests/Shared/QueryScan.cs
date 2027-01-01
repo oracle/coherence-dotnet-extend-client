@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -25,24 +26,7 @@ internal static class QueryScan
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = deadline.Token;
         var cache = await session.GetCacheAsync<int, string>($"dist-typed-scan-{Guid.NewGuid():N}", token);
-        // Both Java fixtures use 257 partitions. Seed every partition so the
-        // first one sampled by the proxy always contains a representative row.
-        const int partitions = 257;
-        var context = new ConfigurablePofContext();
-        var seen = new HashSet<int>();
-        var entries = new Dictionary<int, string>();
-        for (int key = 1; seen.Count < partitions && key <= 10000; key++)
-        {
-            var bin = SerializationHelper.ToBinary(key, context);
-            if (seen.Add(bin.CalculateNaturalPartition(partitions)))
-            {
-                entries.Add(key, key.ToString().PadRight(8192, 'x'));
-            }
-        }
-        if (entries.Count != partitions)
-        {
-            throw new InvalidDataException("Failed to select a key in each partition.");
-        }
+        var entries = SelectPartitionKeys();
         try
         {
             await cache.PutAllAsync(entries, token);
@@ -71,5 +55,22 @@ internal static class QueryScan
         {
             await cache.ClearAsync();
         }
+    }
+
+    private static Dictionary<int, string> SelectPartitionKeys()
+    {
+        // Both Java fixtures use 257 partitions. Seed every partition so the
+        // first one sampled by the proxy always contains a representative row.
+        const int partitions = 257;
+        var context = new ConfigurablePofContext();
+        var entries = Enumerable.Range(1, 10_000)
+            .DistinctBy(key => SerializationHelper.ToBinary(key, context).CalculateNaturalPartition(partitions))
+            .Take(partitions)
+            .ToDictionary(key => key, key => key.ToString().PadRight(8192, 'x'));
+        if (entries.Count != partitions)
+        {
+            throw new InvalidDataException("Failed to select a key in each partition.");
+        }
+        return entries;
     }
 }

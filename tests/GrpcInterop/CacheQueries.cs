@@ -40,45 +40,8 @@ internal static class CacheQueryInterop
         {
             foreach (var cache in new[] { second, first })
             {
-                if (await cache.AggregateAsync(count, range, token) != 10 ||
-                    await cache.AggregateAsync(sum, range, token) != 145L ||
-                    await cache.AggregateAsync(count, cancellationToken: token) != 31)
-                {
-                    throw new InvalidDataException("Filtered aggregate disagreed with the Java data.");
-                }
-                var onlyNull = (await cache.QueryAsync(value.EqualTo(null), 1, token)).Single();
-                if (onlyNull.Key != 0 || onlyNull.Value != null)
-                {
-                    throw new InvalidDataException("Lost a present null query result.");
-                }
-                var ordered = await cache.QueryOrderedAsync(range, 10, (x, y) => x.Key.CompareTo(y.Key), token);
-                if (!ordered.Select(row => row.Key).SequenceEqual(Enumerable.Range(10, 10)) ||
-                    ordered.Any(row => row.Key != row.Value))
-                {
-                    throw new InvalidDataException("Unexpected ordered query results.");
-                }
-                var keys = new List<int>();
-                await foreach (var page in cache.ScanPagesAsync(8, cancellationToken: token))
-                {
-                    if (page.Count is < 1 or > 8 || page.Any(row => row.Key == 0 ? row.Value != null : row.Key != row.Value))
-                    {
-                        throw new InvalidDataException("Invalid page size or value.");
-                    }
-                    keys.AddRange(page.Select(row => row.Key));
-                }
-                if (!keys.Order().SequenceEqual(Enumerable.Range(0, 31)))
-                {
-                    throw new InvalidDataException("Missing or duplicate scan results.");
-                }
-                try
-                {
-                    await cache.QueryAsync(range, 3, token);
-                    throw new InvalidDataException("A complete query returned a partial result.");
-                }
-                catch (InvalidOperationException error) when (error.Message.Contains("exceeded"))
-                {
-                    // A known overflow must leave the cache usable.
-                }
+                await VerifySelectionAsync(cache, range, token);
+                await VerifyPagesAsync(cache, range, token);
             }
             await second.PutAsync(10, 99, token);
             if (await first.AggregateAsync(sum, range, token) != 135L ||
@@ -93,5 +56,54 @@ internal static class CacheQueryInterop
             await first.ClearAsync(token);
         }
         Console.WriteLine("Verified cross-provider indexes, filters, bounded pages, sorting and one-shot aggregations.");
+    }
+
+    private static async Task VerifySelectionAsync(INamedCache<int, long?> cache,
+        Filter<long?> range, CancellationToken token)
+    {
+        if (await cache.AggregateAsync(Aggregations.Count(), range, token) != 10 ||
+            await cache.AggregateAsync(Aggregations.LongSum(), range, token) != 145L ||
+            await cache.AggregateAsync(Aggregations.Count(), cancellationToken: token) != 31)
+        {
+            throw new InvalidDataException("Filtered aggregate disagreed with the Java data.");
+        }
+        var onlyNull = (await cache.QueryAsync(Extractors.Identity<long?>().EqualTo(null), 1, token)).Single();
+        if (onlyNull.Key != 0 || onlyNull.Value != null)
+        {
+            throw new InvalidDataException("Lost a present null query result.");
+        }
+        var ordered = await cache.QueryOrderedAsync(range, 10, (x, y) => x.Key.CompareTo(y.Key), token);
+        if (!ordered.Select(row => row.Key).SequenceEqual(Enumerable.Range(10, 10)) ||
+            ordered.Any(row => row.Key != row.Value))
+        {
+            throw new InvalidDataException("Unexpected ordered query results.");
+        }
+    }
+
+    private static async Task VerifyPagesAsync(INamedCache<int, long?> cache,
+        Filter<long?> range, CancellationToken token)
+    {
+        var keys = new List<int>();
+        await foreach (var page in cache.ScanPagesAsync(8, cancellationToken: token))
+        {
+            if (page.Count is < 1 or > 8 || page.Any(row => row.Key == 0 ? row.Value != null : row.Key != row.Value))
+            {
+                throw new InvalidDataException("Invalid page size or value.");
+            }
+            keys.AddRange(page.Select(row => row.Key));
+        }
+        if (!keys.Order().SequenceEqual(Enumerable.Range(0, 31)))
+        {
+            throw new InvalidDataException("Missing or duplicate scan results.");
+        }
+        try
+        {
+            await cache.QueryAsync(range, 3, token);
+            throw new InvalidDataException("A complete query returned a partial result.");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("exceeded"))
+        {
+            // A known overflow must leave the cache usable.
+        }
     }
 }
