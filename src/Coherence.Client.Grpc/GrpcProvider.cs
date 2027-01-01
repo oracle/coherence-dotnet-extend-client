@@ -5,14 +5,12 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using System.Net.Security;
+using Oracle.Coherence.Client.Serialization;
+using Oracle.Coherence.Pof;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Grpc.Protocol;
 using Oracle.Coherence.Client.Processing;
-using Tangosol.Net.Cache;
-using Tangosol.Util;
-using Tangosol.Util.Filter;
-using Tangosol.IO.Pof;
 using Operation = Oracle.Coherence.Client.Grpc.Protocol.ContinuousAggregationRequest.Types.Operation;
 
 namespace Oracle.Coherence.Client.Grpc;
@@ -23,7 +21,10 @@ public sealed class GrpcOptions
     /// <summary>Server cache factory scope. Empty selects the default scope.</summary>
     public string Scope { get; set; } = "";
 
-    /// <summary>POF configuration file or assembly resource. Defaults to the application registry.</summary>
+    /// <summary>Standalone model registry. Omitting both POF options selects a fresh scalar context.</summary>
+    public PofContext? PofContext { get; set; }
+
+    /// <summary>Opt into classic XML models using the separately installed Extend compatibility adapter.</summary>
     public string? PofConfiguration { get; set; }
 
     /// <summary>Configure TLS for each HTTPS connection, including reconnects.</summary>
@@ -55,6 +56,11 @@ public static class GrpcProvider
         configure?.Invoke(options);
         var scope = options.Scope ?? throw new ArgumentException("Scope cannot be null.", nameof(configure));
         var pof = options.PofConfiguration;
+        var models = options.PofContext;
+        if (pof != null && models != null)
+        {
+            throw new ArgumentException("Select either a standalone POF context or classic POF XML.", nameof(configure));
+        }
         var configureTls = options.ConfigureTls;
         if (configureTls != null && endpoint.Scheme != Uri.UriSchemeHttps)
         {
@@ -66,13 +72,29 @@ public static class GrpcProvider
         ValidateInterval(heartbeat, nameof(options.HeartbeatInterval));
         return builder.UseProvider(async token =>
         {
-            var context = ConfigurablePofContext.CreateIsolated(pof, _ => { });
+            var context = pof == null ? CreateCodec(models) : FromClassicConfiguration(pof);
             var init = CreateInit(scope, heartbeat);
             Task<GrpcConnection> Open(CancellationToken ct) =>
                 GrpcConnection.ConnectAsync(endpoint, init, timeout, ct, configureTls);
             var connection = await Open(token).ConfigureAwait(false);
             return new GrpcSession(connection, context, Open);
         });
+    }
+
+    internal static CacheCodec CreateCodec(PofContext? models = null) =>
+        new StandaloneCodec(models ?? PofContext.CreateBuilder().Build());
+
+    // Only an explicit XML request can load this fixed, signed adapter. A pure
+    // gRPC application never probes for the classic provider or changes transport.
+    private static CacheCodec FromClassicConfiguration(string configuration)
+    {
+        const string adapter = "Oracle.Coherence.Client.Extend.Compatibility.ClassicPofCodec, " +
+            "Coherence.Client.Extend, PublicKeyToken=0ada89708fdf1f9a";
+        var type = System.Type.GetType(adapter, throwOnError: false)
+            ?? throw new NotSupportedException("Classic POF XML requires Coherence.Client.Extend. " +
+                "Use GrpcOptions.PofContext for standalone models.");
+        return Activator.CreateInstance(type, configuration) as CacheCodec
+            ?? throw new InvalidOperationException("The installed classic POF adapter is incompatible.");
     }
 
     private static void ValidateInterval(TimeSpan value, string name)
@@ -91,7 +113,7 @@ public static class GrpcProvider
     };
 }
 
-internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
+internal sealed class GrpcSession(GrpcConnection initial, CacheCodec context,
     Func<CancellationToken, Task<GrpcConnection>> connect) : ISessionTransport
 {
     private readonly Lock _gate = new();
@@ -163,9 +185,10 @@ internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
     }
 }
 
-internal sealed partial class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
-    : ProcessorDispatch, ICacheTransport, IProcessorTransport
+internal sealed partial class GrpcCache(GrpcSession session, CacheCodec context, string name, GrpcSession.Binding first)
+    : ProcessorDispatch<byte[]>, ICacheTransport, IProcessorTransport
 {
+    private readonly CacheControls _controls = new(context);
     private GrpcSession.Binding _binding = first;
 
     public bool? IsDestroyed
@@ -232,8 +255,8 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
                 AggregateAction.Remove => Operation.Remove,
                 _ => throw new ArgumentOutOfRangeException(nameof(action))
             },
-            Filter = Encode(AlwaysFilter.Instance),
-            Aggregator = Encode(CacheAggregators.Create(kind))
+            Filter = Control(CacheControls.Always()),
+            Aggregator = Control(CacheControls.Aggregate(kind))
         };
         var request = new NamedCacheRequest
         {
@@ -247,7 +270,7 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         }
         var response = await binding.Connection.RequestAsync(request, token).ConfigureAwait(false);
         var bytes = response.Message.Unpack<BytesValue>().Value;
-        return bytes.IsEmpty ? null : SerializationHelper.FromBinary(new Binary(bytes.ToByteArray()), context);
+        return Decode(bytes);
     }
 
     public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)
@@ -260,7 +283,7 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         {
             return default;
         }
-        return new(true, SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+        return new(true, Decode(entry.Value));
     }
 
     public async Task<IReadOnlyDictionary<TKey, object?>> GetAllAsync<TKey>(
@@ -295,7 +318,7 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
             {
                 throw new InvalidDataException("Unexpected or duplicate key in GetAll response.");
             }
-            result.Add(key, SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+            result.Add(key, Decode(entry.Value));
         }
         return result;
     }
@@ -343,7 +366,7 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         encoded.Values.Add(batch.Keys);
         var payload = new ExecuteRequest
         {
-            Agent = Encode(CacheProcessors.CreateBatch(definition)),
+            Agent = Control(CacheControls.Batch(definition)),
             Keys = new KeysOrFilter { Keys = encoded }
         };
         var binding = await BindAsync(token).ConfigureAwait(false);
@@ -369,14 +392,19 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
         }
     }
 
-    protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
+    protected override byte[] CreateMutation(CacheValue<object?> expected, CacheValue<object?> replacement) =>
+        _controls.Mutation(expected, replacement);
+
+    protected override byte[] CreateProcessor(ProcessorDefinition definition) => CacheControls.Processor(definition);
+
+    protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, byte[] processor, bool mutation,
         Func<object?, TResult> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var encoded = Encode(key);
         var request = new ExecuteRequest
         {
-            Agent = Encode(processor),
+            Agent = Control(processor),
             Keys = new KeysOrFilter { Key = encoded }
         };
         var response = await SendAsync(NamedCacheRequestType.Invoke, request, token, mutation ? name : null).ConfigureAwait(false);
@@ -387,8 +415,7 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
             {
                 throw new InvalidDataException("Mismatched processor response key.");
             }
-            return read(entry.Value.IsEmpty ? null :
-                SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+            return read(Decode(entry.Value));
         }
         catch (Exception error) when (mutation)
         {
@@ -434,8 +461,12 @@ internal sealed partial class GrpcCache(GrpcSession session, IPofContext context
     }
 
     // CacheService carries the Coherence binary envelope, including the serializer marker.
-    private ByteString Encode(object? value) =>
-        ByteString.CopyFrom(SerializationHelper.ToBinary(value, context).ToByteArray());
+    private ByteString Encode(object? value) => Control(context.Serialize(value));
+
+    private static ByteString Control(byte[] payload) => ByteString.CopyFrom(PofBinary.Wrap(payload));
+
+    private object? Decode(ByteString bytes) =>
+        bytes.IsEmpty ? null : context.Deserialize(PofBinary.Unwrap(bytes.Span, out _));
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

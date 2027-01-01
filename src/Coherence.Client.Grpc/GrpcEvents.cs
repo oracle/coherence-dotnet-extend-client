@@ -7,9 +7,8 @@
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Events;
+using Oracle.Coherence.Client.Serialization;
 using Oracle.Coherence.Client.Grpc.Protocol;
-using Tangosol.Util;
-using Tangosol.Util.Filter;
 
 namespace Oracle.Coherence.Client.Grpc;
 
@@ -18,13 +17,13 @@ internal sealed partial class GrpcCache : ICacheEventTransport
     public async Task<IAsyncDisposable> ListenAsync(CacheListener listener, CancellationToken token)
     {
         var binding = await BindAsync(token).ConfigureAwait(false);
-        var filter = Encode(AlwaysFilter.Instance);
+        var filter = Control(CacheControls.Always());
         token.ThrowIfCancellationRequested();
         return await binding.Connection.AddListenerAsync(binding.Id, listener, filter, Decode).ConfigureAwait(false);
     }
 
     private object? Decode(object? raw) => raw is ByteString { IsEmpty: false } bytes
-        ? SerializationHelper.FromBinary(new Binary(bytes.ToByteArray()), context) : null;
+        ? Decode(bytes) : null;
 }
 
 internal sealed partial class GrpcConnection

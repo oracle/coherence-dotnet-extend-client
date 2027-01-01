@@ -232,7 +232,7 @@ jobs:
         feed="$RUNNER_TEMP/smoke-feed"
         dotnet build src/Coherence.Client.Extend -c Release
         version=$(dotnet msbuild src/Coherence.Client -getProperty:PackageVersion)
-        for project in Coherence Coherence.Client Coherence.Client.Extend; do
+        for project in Coherence Coherence.Pof Coherence.Client Coherence.Client.Extend; do
           dotnet pack "src/$project" -c Release --no-build -p:PackageVersion="$version" -o "$feed"
         done
         dotnet build tests/Coherence.ExtendSmoke -c Release --source "$feed" -p:ClientVersion="$version"

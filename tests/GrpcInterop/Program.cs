@@ -338,7 +338,7 @@ static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, Time
     const string name = "grpc-lifecycle";
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     var token = deadline.Token;
-    var context = new ConfigurablePofContext();
+    var context = GrpcProvider.CreateCodec();
     Task<GrpcConnection> Open(CancellationToken ct) => GrpcConnection.ConnectAsync(endpoint, init, timeout, ct);
     await using var session = new GrpcSession(await Open(token), context, Open);
     var first = await session.AcquireAsync(name, token);

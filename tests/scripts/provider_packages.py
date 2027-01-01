@@ -13,24 +13,24 @@ ROOT = Path(__file__).resolve().parents[2]
 API = "Coherence.Client"
 EXTEND = "Coherence.Client.Extend"
 GRPC = "Coherence.Client.Grpc"
-# The gRPC provider still uses the classic POF codec during migration.
+POF = "Coherence.Pof"
 PROFILES = {
-    "API": {API},
-    "EXTEND": {API, EXTEND, "Coherence"},
-    "GRPC": {API, GRPC, "Coherence"},
-    "BOTH": {API, EXTEND, GRPC, "Coherence"},
+    "API": {POF, API},
+    "EXTEND": {POF, API, EXTEND, "Coherence"},
+    "GRPC": {POF, API, GRPC},
+    "BOTH": {POF, API, EXTEND, GRPC, "Coherence"},
 }
 
 
 def build_consumers(work):
     """Use the Release outputs already built by GrpcInterop, without a global NuGet source."""
     feed = work / "feed"
-    for name in ("Coherence", API, EXTEND, GRPC):
+    for name in ("Coherence", POF, API, EXTEND, GRPC):
         project = ROOT / "src" / name
         subprocess.run(["dotnet", "pack", project, "-c", "Release", "--no-build",
                         "-m:1", "-o", feed], cwd=ROOT, check=True)
         stage_dependencies(feed, project)
-    versions = {name: check_package(feed, name) for name in (API, EXTEND, GRPC)}
+    versions = {name: check_package(feed, name) for name in (POF, API, EXTEND, GRPC)}
     if len(set(versions.values())) != 1:
         raise RuntimeError(f"Client package versions disagree: {versions}")
 

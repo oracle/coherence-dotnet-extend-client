@@ -21,7 +21,7 @@ using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRe
 namespace Oracle.Coherence.Client.Extend;
 
 internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCache> reconnect, Action release)
-    : ProcessorDispatch, ICacheTransport, IProcessorTransport
+    : ProcessorDispatch<IEntryProcessor>, ICacheTransport, IProcessorTransport
 {
     private readonly Lock _gate = new();
     private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
@@ -303,6 +303,11 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
             throw new UncertainMutationException(endpoint.Cache.CacheName, error);
         }
     }
+
+    protected override IEntryProcessor CreateMutation(CacheValue<object?> expected, CacheValue<object?> replacement) =>
+        ConditionalMutation.Create(expected, replacement);
+
+    protected override IEntryProcessor CreateProcessor(ProcessorDefinition definition) => CacheProcessors.Create(definition);
 
     protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
         Func<object?, TResult> read, CancellationToken token)
