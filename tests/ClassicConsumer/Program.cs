@@ -8,19 +8,43 @@ using Oracle.Coherence.Samples.Classic;
 using Tangosol.IO.Pof;
 using Tangosol.Net;
 using Tangosol.Util;
+#if ASPNET
+using Microsoft.AspNetCore.Session;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Tangosol.Web;
+#endif
 
 // Compare actual loaded identities, including version, culture and public key token.
-await File.WriteAllLinesAsync("identities.txt", new[]
-{
-    typeof(INamedCache).Assembly.FullName,
-    typeof(CoherenceSessionOptions).Assembly.FullName
-});
+var identities = new List<string> { typeof(INamedCache).Assembly.FullName };
 
+#if ASPNET
+identities.Add(typeof(CoherenceSessionOptions).Assembly.FullName);
 if (new CoherenceSessionOptions().CacheName != "aspnet-session-storage")
 {
     throw new InvalidOperationException("Unexpected session store default.");
 }
+var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+builder.Services.UseCoherenceSession(options => options.CacheConfig = "classic-cache.xml");
+using var host = builder.Build();
+var store = host.Services.GetRequiredService<ISessionStore>();
+var time = TimeSpan.FromMinutes(1);
+var key = Guid.NewGuid().ToString("N");
+var session = store.Create(key, time, time, () => true, true);
+session.Set("cart", [1, 2, 3]);
+await session.CommitAsync();
+if (args is ["--resume"])
+{
+    var resumed = store.Create(key, time, time, () => true, false);
+    await resumed.LoadAsync();
+    if (!resumed.TryGetValue("cart", out var bytes) || !bytes.AsSpan().SequenceEqual(new byte[] { 1, 2, 3 }))
+    {
+        throw new InvalidOperationException("Session store package failed to restore local state.");
+    }
+    Console.WriteLine($"ASP.NET session resumed on {Environment.Version}.");
+}
+#endif
+await File.WriteAllLinesAsync("identities.txt", identities);
 
 var pof = new ConfigurablePofContext();
 if (pof.GetUserTypeIdentifier(typeof(Order)) != 1001 || pof.GetType(10) != typeof(NullFilter))
