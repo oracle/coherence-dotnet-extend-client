@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using System.Reflection;
+using ProviderConsumer;
 using Oracle.Coherence.Client;
 #if EXTEND || BOTH
 using Oracle.Coherence.Client.Extend;

@@ -9,6 +9,8 @@ using Oracle.Coherence.Client.Events;
 using Oracle.Coherence.Client.Processing;
 using Oracle.Coherence.Client.Query;
 
+namespace ProviderConsumer;
+
 /// <summary>One application method compiled even in the API-only consumer.</summary>
 internal static class Stock
 {
