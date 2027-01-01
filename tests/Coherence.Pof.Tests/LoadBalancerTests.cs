@@ -8,6 +8,7 @@ using System;
 
 using NUnit.Framework;
 using Tangosol.Net;
+using Check = NUnit.Framework.Assert;
 
 namespace Tangosol.Data
 {
@@ -41,9 +42,11 @@ namespace Tangosol.Data
                     cache1[key] = "value";
                     Assert.AreEqual("value", cache1[key]);
 
-                    var service2 = (ICacheService)CacheFactory.GetService("ExtendTcpCacheService2");
-                    using INamedCache cache2 = service2.EnsureCache("local-test");
-                    Assert.IsFalse(cache2.Contains(key), "connected to the same proxy service");
+                    // The proxies propagate their load asynchronously. Keep the
+                    // first connection live and probe with fresh connections.
+                    Check.That(() => RoutedToOtherMember(key), Is.True.After(3000, 150),
+                        "connected to the same proxy service");
+                    Assert.AreEqual("value", cache1[key]);
                 }
                 finally
                 {
@@ -53,6 +56,21 @@ namespace Tangosol.Data
             finally
             {
                 CacheFactory.Shutdown();
+            }
+        }
+
+        private static bool RoutedToOtherMember(string key)
+        {
+            var factory = new DefaultConfigurableCacheFactory();
+            try
+            {
+                var service = (ICacheService)factory.EnsureService("ExtendTcpCacheService2");
+                using INamedCache candidate = service.EnsureCache("local-test");
+                return !candidate.Contains(key);
+            }
+            finally
+            {
+                factory.Shutdown();
             }
         }
     }
