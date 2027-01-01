@@ -13,6 +13,8 @@
     <Authors>Oracle</Authors>
     <PackageLicenseExpression>UPL-1.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <RepositoryUrl>https://github.com/oracle/coherence-dotnet-extend-client</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
