@@ -9,8 +9,7 @@ using System;
 namespace Tangosol.Net.Messaging.Impl.NamedCache
 {
     /// <summary>
-    /// <see cref="MessageFactory"/> for version 2 of the NamedCache
-    /// Protocol.
+    /// <see cref="MessageFactory"/> for the negotiated NamedCache protocol.
     /// </summary>
     /// <remarks>
     /// The type identifiers of the <see cref="Message"/> classes
@@ -54,6 +53,8 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
     /// (53) <see cref="InvokeRequest"/>
     /// (54) <see cref="InvokeAllRequest"/>
     /// (55) <see cref="InvokeFilterRequest"/>
+    ///
+    /// (61) ReadyRequest (protocol version 11 and later)
     /// </remarks>
     /// <author>Ivan Cikic  2006.08.25</author>
     /// <seealso cref="MessageFactory"/>
@@ -67,6 +68,17 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
         public NamedCacheFactory()
         {
             InitializeMessageTypes(messagingTypes);
+        }
+
+        /// <inheritdoc />
+        public override IMessage CreateMessage(int type)
+        {
+            if (type == ReadyRequest.TYPE_ID && Version < ReadyRequest.MinimumVersion)
+            {
+                throw new NotSupportedException(
+                    $"Cache readiness requires NamedCache protocol v{ReadyRequest.MinimumVersion}. The proxy negotiated v{Version}.");
+            }
+            return base.CreateMessage(type);
         }
 
         /// <summary>
@@ -95,6 +107,7 @@ namespace Tangosol.Net.Messaging.Impl.NamedCache
                                           typeof(PutAllRequest),
                                           typeof(PutRequest),
                                           typeof(QueryRequest),
+                                          typeof(ReadyRequest),
                                           typeof(RemoveAllRequest),
                                           typeof(RemoveRequest),
                                           typeof(SizeRequest),

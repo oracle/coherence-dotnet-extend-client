@@ -59,6 +59,20 @@ public interface INamedCache<TKey, TValue> : IAsyncDisposable where TKey : notnu
     /// <summary>The configured cache name.</summary>
     string Name { get; }
 
+    /// <summary>Whether this handle has been released locally, including by session disposal.</summary>
+    bool IsReleased { get; }
+
+    /// <summary>
+    /// The last observed destruction state of this cache handle. Null means the provider
+    /// cannot tell, for example after a disconnect. Extend infers destruction from a peer
+    /// close without a cause on a live connection. Reading this property never reconnects.
+    /// </summary>
+    bool? IsDestroyed { get; }
+
+    /// <summary>Ask the server whether the cache is ready to service requests.</summary>
+    /// <exception cref="NotSupportedException">The provider or proxy lacks readiness support.</exception>
+    Task<bool> IsReadyAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Read presence and value together in a single request.</summary>
     Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default);
 

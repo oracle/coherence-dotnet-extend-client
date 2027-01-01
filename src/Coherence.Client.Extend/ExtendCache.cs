@@ -20,6 +20,9 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
     private Task<Endpoint> _endpoint = Task.FromResult(new Endpoint(initial));
     private bool _closed;
 
+    // Read under _gate. A reconnect that is pending or failed has no usable channel.
+    private IChannel? CurrentChannel => _endpoint.IsCompletedSuccessfully ? _endpoint.Result.Channel : null;
+
     // Only a new operation may reconnect. Each request uses the same snapshot
     // for conversion, dispatch and completion, even if its channel later dies.
     private Task<Endpoint> AcquireAsync(CancellationToken token)
@@ -30,7 +33,11 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
             ObjectDisposedException.ThrowIf(_closed, this);
             if (_endpoint.IsCompleted)
             {
-                var current = _endpoint.IsCompletedSuccessfully ? _endpoint.Result.Channel : null;
+                var current = CurrentChannel;
+                if (current is Channel { ClosedByPeer: true })
+                {
+                    throw new InvalidOperationException("The cache was destroyed. Release this handle before reacquiring it.");
+                }
                 var closing = (current as Channel)?.Closing;
                 if (closing != null || current?.IsOpen != true)
                 {
@@ -57,6 +64,32 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         internal RemoteNamedCache Cache { get; } = cache;
         internal IChannel Channel { get; } = cache.Channel
             ?? throw new ConnectionException("The Extend channel closed during acquisition.");
+    }
+
+    public bool? IsDestroyed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var current = CurrentChannel;
+                // NamedCacheProxy closes just this channel when the cache is destroyed.
+                if (current is Channel { ClosedByPeer: true })
+                {
+                    return true;
+                }
+                return !_closed && current is Channel { IsOpen: true, Closing: null } ? false : null;
+            }
+        }
+    }
+
+    public async Task<bool> IsReadyAsync(CancellationToken token)
+    {
+        var endpoint = await AcquireAsync(token).ConfigureAwait(false);
+        // The factory belongs to this channel. Re-evaluate its version after reconnect.
+        var request = (ReadyRequest)endpoint.Channel.MessageFactory.CreateMessage(ReadyRequest.TYPE_ID);
+        var result = await SendAsync(endpoint, request, false, token).ConfigureAwait(false);
+        return result is bool ready ? ready : throw new InvalidDataException("Expected a Boolean readiness response.");
     }
 
     public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)

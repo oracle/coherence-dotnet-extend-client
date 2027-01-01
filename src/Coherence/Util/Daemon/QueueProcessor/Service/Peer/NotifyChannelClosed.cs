@@ -81,7 +81,7 @@ namespace Tangosol.Util.Daemon.QueueProcessor.Service.Peer
             Channel channel = (Channel) connection.GetChannel(ChannelId);
             if (channel != null)
             {
-                channel.Close(false, Cause);
+                channel.CloseFromPeer(Cause);
             }
         }
 

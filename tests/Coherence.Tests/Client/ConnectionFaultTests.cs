@@ -83,6 +83,11 @@ public class ConnectionFaultTests
             {
                 Assert.IsInstanceOf<RequestTimeoutException>(cause);
             }
+            if (fault is "disconnect" or "remove")
+            {
+                Assert.IsFalse(cache.IsReleased);
+                Assert.IsNull(cache.IsDestroyed);
+            }
             link.Resume();
             if (fault != "dispose")
             {
@@ -91,6 +96,7 @@ public class ConnectionFaultTests
                 var reads = await Task.WhenAll(Enumerable.Range(0, 16)
                     .Select(_ => cache.GetAsync(key))).WaitAsync(Limit);
                 Assert.IsTrue(reads.All(value => value == new CacheValue<string>(true, "later")));
+                Assert.AreEqual(false, cache.IsDestroyed);
                 Assert.AreEqual(fault is "disconnect" or "remove" ? 2 : 1, link.Connections);
             }
             Assert.AreEqual("later", classic[key]);

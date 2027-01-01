@@ -14,6 +14,12 @@ internal interface ISessionTransport : IAsyncDisposable
 
 internal interface ICacheTransport : IAsyncDisposable
 {
+    bool? IsDestroyed => null;
+    Task<bool> IsReadyAsync(CancellationToken token) =>
+        token.IsCancellationRequested
+            ? Task.FromCanceled<bool>(token)
+            : Task.FromException<bool>(new NotSupportedException("This provider does not support cache readiness."));
+
     Task<CacheValue<object?>> GetAsync(object key, CancellationToken token);
     Task PutAsync(object key, object? value, CancellationToken token);
     Task RemoveAsync(object key, CancellationToken token);
@@ -117,11 +123,18 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
 
         public string Name { get; } = name;
 
+        public bool IsReleased => _released || owner._disposed;
+
+        public bool? IsDestroyed => cache.IsDestroyed;
+
+        public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) =>
+            ActiveCache.IsReadyAsync(cancellationToken);
+
         protected ICacheTransport ActiveCache
         {
             get
             {
-                ObjectDisposedException.ThrowIf(_released || owner._disposed, this);
+                ObjectDisposedException.ThrowIf(IsReleased, this);
                 return cache;
             }
         }
