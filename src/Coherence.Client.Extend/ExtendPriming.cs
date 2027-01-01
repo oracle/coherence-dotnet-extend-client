@@ -44,6 +44,10 @@ internal sealed partial class ExtendCache
             ensure.CacheName = endpoint.Cache.CacheName;
             token.ThrowIfCancellationRequested();
             var address = await SendAsync(endpoint, ensure, false, listener.Shutdown, service).ConfigureAwait(false);
+            if (address is not string location || !Uri.TryCreate(location, UriKind.Absolute, out var uri))
+            {
+                throw new InvalidDataException("The Extend proxy returned an invalid priming channel address.");
+            }
             var cache = new RemoteNamedCache
             {
                 CacheName = endpoint.Cache.CacheName,
@@ -51,8 +55,10 @@ internal sealed partial class ExtendCache
                 EventDispatcher = endpoint.Cache.EventDispatcher,
                 EventObserver = new PrimingObserver(signal, _decode)
             };
+            // EnsureCache has reserved a channel. Accept it even on cancellation so the
+            // finally block below can release it before abandoning the priming request.
             var channel = await Task.Run(() => service.Connection.AcceptChannel(
-                new Uri((string)address!), cache, endpoint.Channel.Principal)).ConfigureAwait(false);
+                uri, cache, endpoint.Channel.Principal), CancellationToken.None).ConfigureAwait(false);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -65,7 +71,7 @@ internal sealed partial class ExtendCache
             finally
             {
                 // Even if the add acknowledgement is lost, nothing can reuse this channel.
-                await Task.Run(channel.Close).ConfigureAwait(false);
+                await Task.Run(channel.Close, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }

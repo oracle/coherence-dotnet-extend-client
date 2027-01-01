@@ -132,9 +132,9 @@ internal sealed partial class CacheSubscriptions(ICacheTransport transport, Canc
         {
             ObjectDisposedException.ThrowIf(_closed, this);
             shutdown.ThrowIfCancellationRequested();
-            if (_listener?.TryAdd(buffer) == true)
+            if (_registration is { } registration && _listener?.TryAdd(buffer) == true)
             {
-                return _registration!;
+                return registration;
             }
             // Any prior generation has stopped. Retire it before registering
             // again, including after a truncate on an otherwise live channel.
