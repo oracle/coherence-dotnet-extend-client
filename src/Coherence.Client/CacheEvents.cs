@@ -77,6 +77,9 @@ public sealed class CacheSubscription<TKey, TValue> : IAsyncDisposable where TKe
     /// </summary>
     public Task Completion => _buffer.Completion;
 
+    // A query view owns its subscription exclusively and only observes changes, never payloads.
+    internal ChannelReader<EncodedEvent>? Invalidations => _buffer.Reader;
+
     /// <summary>
     /// Read changes until local removal or a failure. Cancellation stops this read only.
     /// Unread events are discarded on termination. A read in progress may already have an event.

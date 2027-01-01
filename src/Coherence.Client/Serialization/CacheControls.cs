@@ -19,7 +19,8 @@ internal sealed class CacheControls(CacheCodec codec)
     private enum Id
     {
         Count = 28, LongSum = 38, Identity = 52, Always = 61, And = 62, Equal = 68,
-        GreaterOrEqual = 69, Greater = 70, LessOrEqual = 75, Less = 76, Limit = 78,
+        GreaterOrEqual = 69, Greater = 70, IsNotNull = 73, IsNull = 74,
+        LessOrEqual = 75, Less = 76, Limit = 78,
         NotEqual = 81, Not = 82, Or = 83, Present = 84, Composite = 90, Conditional = 91,
         Put = 92, Remove = 94, Extract = 95, Increment = 96, Multiply = 97, Universal = 192
     }
@@ -45,6 +46,9 @@ internal sealed class CacheControls(CacheCodec codec)
         return definition switch
         {
             FilterDefinition.MatchAll => Always(),
+            // Use the dedicated filters so Java can render slow-query statistics for a null predicate.
+            Comparison { Op: Relation.Equal, Value: null } test => Write(Id.IsNull, Extract(test.Extractor)),
+            Comparison { Op: Relation.NotEqual, Value: null } test => Write(Id.IsNotNull, Extract(test.Extractor)),
             Comparison test => Write(ComparisonId(test.Op), Extract(test.Extractor), codec.Serialize(test.Value)),
             Conjunction and => Write(Id.And, Sequence(Filter(and.Left, depth + 2), Filter(and.Right, depth + 2))),
             Disjunction or => Write(Id.Or, Sequence(Filter(or.Left, depth + 2), Filter(or.Right, depth + 2))),

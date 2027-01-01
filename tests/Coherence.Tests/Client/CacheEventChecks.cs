@@ -7,11 +7,13 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Events;
 using Oracle.Coherence.Client.Views;
+using Oracle.Coherence.Client.Query;
 
 namespace ClientChecks;
 
@@ -90,6 +92,52 @@ internal static class CacheEventChecks
         Console.WriteLine("Verified typed entry events, expiry, overflow, release, truncate and destroy.");
         await VerifyNearCacheAsync(observer, writer, token);
         await VerifySelectionAsync(observer, writer);
+        await VerifyNullViewsAsync(observer, writer);
+        await VerifyViewsAsync(observer, writer);
+    }
+
+    private static async Task VerifyViewsAsync(ICoherenceSession observer, ICoherenceSession writer)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        string name = $"dist-watch-{Guid.NewGuid():N}";
+        var cache = await observer.GetCacheAsync<int, long>(name, token);
+        var peer = await writer.GetCacheAsync<int, long>(name, token);
+        var query = cache.WatchQueryAsync(Extractors.Identity<long>().AtLeast(10L), 3,
+            (a, b) => b.Value.CompareTo(a.Value), cancellationToken: token);
+        await peer.PutAsync(1, 10L, token);
+        await peer.PutAsync(2, 8L, token);
+        await using (var view = query.GetAsyncEnumerator())
+        {
+            async Task ExpectAsync(params int[] keys)
+            {
+                if (!await view.MoveNextAsync() || !view.Current.Select(e => e.Key).SequenceEqual(keys))
+                {
+                    throw new InvalidDataException("Ordered view has incorrect membership or ordering.");
+                }
+            }
+            await ExpectAsync(1);
+            await peer.PutAsync(2, 12L, token);
+            await ExpectAsync(2, 1);
+            await peer.PutAsync(1, 14L, token);
+            await ExpectAsync(1, 2);
+            await peer.PutAsync(1, 9L, token);
+            await ExpectAsync(2);
+            await peer.RemoveAsync(2, token);
+            await ExpectAsync();
+            var next = view.MoveNextAsync().AsTask();
+            await peer.TruncateAsync(token);
+            await ExpectGapAsync(next, "truncated", token);
+        }
+
+        await peer.PutAsync(3, 30L, token);
+        await using var rebuilt = query.GetAsyncEnumerator();
+        if (!await rebuilt.MoveNextAsync() || rebuilt.Current.Single().Key != 3)
+        {
+            throw new InvalidDataException("Reopened query did not rebuild from the current server data.");
+        }
+        await peer.ClearAsync(token);
+        Console.WriteLine("Verified ordered query views, filter changes, truncate and fresh rebuild.");
     }
 
     private static async Task VerifySelectionAsync(ICoherenceSession observer, ICoherenceSession writer)
@@ -156,6 +204,34 @@ internal static class CacheEventChecks
         await peer.TruncateAsync(token);
         await ExpectGapAsync(reader.MoveNextAsync().AsTask(), "truncated", token);
         Console.WriteLine("Verified local key selection, filter transitions and listener gaps.");
+    }
+
+    private static async Task VerifyNullViewsAsync(ICoherenceSession observer, ICoherenceSession writer)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        string name = $"dist-watch-null-{Guid.NewGuid():N}";
+        await using var cache = await observer.GetCacheAsync<int, long?>(name, token);
+        await using var peer = await writer.GetCacheAsync<int, long?>(name, token);
+        var value = Extractors.Identity<long?>();
+        await peer.PutAsync(1, null, token);
+        await using var nulls = cache.WatchQueryAsync(value.EqualTo(null), 1,
+            cancellationToken: token).GetAsyncEnumerator();
+        await using var nonNulls = cache.WatchQueryAsync(value.NotEqualTo(null), 1,
+            cancellationToken: token).GetAsyncEnumerator();
+        if (!await nulls.MoveNextAsync() || nulls.Current.Single() is not { Key: 1, Value: null } ||
+            !await nonNulls.MoveNextAsync() || nonNulls.Current.Count != 0)
+        {
+            throw new InvalidDataException("A mapped null appeared in the wrong initial view.");
+        }
+        await peer.PutAsync(1, 0L, token);
+        if (!await nulls.MoveNextAsync() || nulls.Current.Count != 0 ||
+            !await nonNulls.MoveNextAsync() || nonNulls.Current.Single() is not { Key: 1, Value: 0L })
+        {
+            throw new InvalidDataException("Replacing a mapped null with zero did not update both views.");
+        }
+        await peer.ClearAsync(token);
+        Console.WriteLine("Verified IS NULL and IS NOT NULL views across a null-to-zero update.");
     }
 
     private static async Task VerifyNearCacheAsync(ICoherenceSession observer, ICoherenceSession writer,

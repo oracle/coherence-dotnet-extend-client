@@ -186,6 +186,27 @@ var matches = await amounts.QueryOrderedAsync(range, 1000,
 
 To filter by a Java property, use a single server-side name such as `Extractors.Property<Address, string>("city")`. Call `AddIndexAsync(extractor, ordered: true)` to request an index in natural order. Indexes affect the whole cache. Only the owner should call `RemoveIndexAsync(extractor)`. A lost reply after dispatch raises `UncertainMutationException`. The client never replays index changes.
 
+### Watching a bounded result
+
+Use `Oracle.Coherence.Client.Views` and `Oracle.Coherence.Client.Query` to watch a small filtered result. The first iteration registers the listener before querying. The server evaluates the filter and the optional comparison orders each complete result in .NET.
+
+```csharp
+var stock = await session.GetCacheAsync<string, long>("stock");
+var low = stock.WatchQueryAsync(
+    Extractors.Identity<long>().LessThan(10L), maxResults: 100,
+    comparison: (a, b) => a.Value.CompareTo(b.Value),
+    eventCapacity: 512, cancellationToken: cancellationToken);
+
+await foreach (var snapshot in low)
+{
+    Console.WriteLine($"{snapshot.Count} items need replenishment");
+}
+```
+
+Each enumeration owns its subscription. Every cache change invalidates the last result, even outside the filter. On demand the client coalesces buffered changes, reruns the bounded query and discards results invalidated during the fetch or sort. Consecutive snapshots can be identical. A write may be in flight when a snapshot arrives. A high write rate can delay publication or overflow the buffer. Use this for small, moderately changing data sets.
+
+If more rows match than the bound allows, enumeration fails with `InvalidOperationException`. After an event gap, disconnection, truncate or destroy, discard the previous result. Enumerate again to obtain a fresh registration and complete result. Reacquire a destroyed cache first. The client makes no event replay or transactional snapshot guarantee.
+
 ### Processing one entry
 
 Use `InvokeAsync` to read a projection or update an existing counter on its storage member. Both providers use the same Java entry processors.

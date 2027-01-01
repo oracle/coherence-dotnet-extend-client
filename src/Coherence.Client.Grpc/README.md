@@ -81,6 +81,8 @@ Use `RegisterContinuousAggregationAsync` with `ContinuousAggregations.Count()` o
 
 Use the shared `Oracle.Coherence.Client.Query` extensions for bounded queries, scans and indexes. `QueryOrderedAsync` sorts the complete bounded result in .NET. `ScanPagesAsync` uses one cache ID on one stream and checks the row limit before exposing each transfer. A disconnect stops the enumeration. Import `Oracle.Coherence.Client.Processing` to call `AggregateAsync(Aggregations.Count(), filter)` or `AggregateAsync(Aggregations.LongSum(), filter)` without a maintained registration.
 
+Import `Oracle.Coherence.Client.Views` for `WatchQueryAsync`. Each enumeration subscribes before the initial bounded query. On subsequent reads it coalesces changes and refreshes the full result. Any cache change can trigger a refresh. An optional local comparison orders the results. After a listener gap, discard the old result and enumerate again to rebuild.
+
 Import `Oracle.Coherence.Client.Events` and use `await using var changes = await cache.SubscribeAsync()` followed by `await foreach (var change in changes.ReadAllAsync(token))`. The active handle shares one remote all-entry listener. Each reader has its own bounded queue. The last disposal waits for the server's removal acknowledgement. After overflow, disconnect, truncate or destroy, the reader fails with `IOException`. Rebuild any dependent state and subscribe again explicitly. Chain `ForKey(key)` or `SelectTransitions((key, value) => ...)` on `ReadAllAsync(token)` for local selection. Every incoming change still counts toward the buffer limit. Priming, replay and server-side selection remain outside this preview.
 
 ## POF models
