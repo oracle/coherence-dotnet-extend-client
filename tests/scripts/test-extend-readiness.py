@@ -6,6 +6,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ CLIENT = ROOT / "tests/ExtendReadiness"
 def classpath(version, folder):
     output = folder / f"{version}.txt"
     subprocess.run([
-        "mvn", "--batch-mode", "-q", "-U", "-s", ".mvn/settings.xml",
+        shutil.which("mvn") or "mvn", "--batch-mode", "-q", "-U", "-s", ".mvn/settings.xml",
         f"-Drevision={version}", "org.apache.maven.plugins:maven-dependency-plugin:3.9.0:build-classpath",
         f"-Dmdep.outputFile={output}",
     ], cwd=SERVER, check=True)
