@@ -16,6 +16,9 @@ namespace Oracle.Coherence.Client.Grpc;
 
 internal sealed partial class GrpcCache : IQueryTransport
 {
+    bool IQueryTransport.IsConnectionFailure(Exception error) =>
+        error is global::Grpc.Core.RpcException or IOException;
+
     public async Task<List<KeyValuePair<TKey, TValue>>> QueryAsync<TKey, TValue>(
         FilterDefinition filter, int limit, CancellationToken token) where TKey : notnull
     {

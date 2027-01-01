@@ -11,6 +11,8 @@ using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Events;
 using Oracle.Coherence.Client.Grpc;
 using Oracle.Coherence.Client.Processing;
+using Oracle.Coherence.Client.Query;
+using Oracle.Coherence.Client.Views;
 using ClassicCache = Tangosol.Net.INamedCache;
 
 namespace GrpcInterop;
@@ -96,6 +98,9 @@ internal static class LostConfirmation
             var cache = await session.GetCacheAsync<string, string>(name, token);
             await using var subscription = fault is "disconnect" or "dispose"
                 ? await cache.SubscribeAsync(cancellationToken: token) : null;
+            await using var view = fault == "disconnect"
+                ? await cache.OpenRecoveringQueryAsync(Filters.Always<string>(), 2, maxRecoveries: 1,
+                    cancellationToken: token) : null;
             using var caller = new CancellationTokenSource();
             hold.SetResult();
             Task write = fault switch
@@ -151,7 +156,8 @@ internal static class LostConfirmation
                     }
                     Console.WriteLine("A broken gRPC stream terminated its previous listener.");
                 }
-                await CheckRecoveryAsync(listener, endpoint, cache, key, fault == CloseReconnect ? CloseAsync : null, token);
+                await CheckRecoveryAsync(listener, endpoint, cache, key, view,
+                    fault == CloseReconnect ? CloseAsync : null, token);
             }
             else if (fault != "dispose" && (await cache.GetAsync(key, token)).Value != Later)
             {
@@ -172,13 +178,19 @@ internal static class LostConfirmation
     }
 
     private static async Task CheckRecoveryAsync(TcpListener listener, Uri endpoint,
-        INamedCache<string, string> cache, string key, Func<Task>? close, CancellationToken token)
+        INamedCache<string, string> cache, string key, RecoveringQueryView<string, string>? view,
+        Func<Task>? close, CancellationToken token)
     {
         // No response to the new handshake until all callers are waiting.
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         var cancelled = cache.GetAsync(key, caller.Token);
         var reads = Enumerable.Range(0, 16).Select(_ => cache.GetAsync(key, token)).ToArray();
         using var replacement = await listener.AcceptTcpClientAsync(token);
+        var snapshot = view?.GetSnapshotAsync(token);
+        if (view?.IsReady == true || snapshot?.IsCompleted == true)
+        {
+            throw new InvalidDataException("A disconnected view returned stale rows during the new handshake.");
+        }
         await caller.CancelAsync();
         await ((Task)cancelled).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (!cancelled.IsCanceled || token.IsCancellationRequested)
@@ -209,6 +221,16 @@ internal static class LostConfirmation
             if (listener.Pending() || results.Any(value => !value.Found || value.Value != Later))
             {
                 throw new InvalidDataException("Concurrent reads did not share one replacement connection.");
+            }
+            if (view != null)
+            {
+                var current = (await snapshot!.WaitAsync(token)).Single();
+                if (current.Key != key || current.Value != Later || view.RecoveryCount != 1)
+                {
+                    throw new InvalidDataException("Recovery failed to rebuild after an unconfirmed write.");
+                }
+                await view.DisposeAsync();
+                Console.WriteLine("Rebuilt a query view after gRPC disconnect without write replay.");
             }
             await using var live = await cache.SubscribeAsync(cancellationToken: token);
             await using var events = live.ReadAllAsync(token).GetAsyncEnumerator(CancellationToken.None);

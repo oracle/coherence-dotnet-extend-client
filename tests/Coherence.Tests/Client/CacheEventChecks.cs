@@ -95,6 +95,62 @@ internal static class CacheEventChecks
         await VerifySelectionAsync(observer, writer);
         await VerifyNullViewsAsync(observer, writer);
         await VerifyViewsAsync(observer, writer);
+        await VerifyRecoveryAsync(observer, writer);
+    }
+
+    private static async Task VerifyRecoveryAsync(ICoherenceSession observer, ICoherenceSession writer)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        string name = $"dist-recover-{Guid.NewGuid():N}";
+        await using var cache = await observer.GetCacheAsync<int, long>(name, token);
+        await using var peer = await writer.GetCacheAsync<int, long>(name, token);
+        await peer.PutAsync(1, 10L, token);
+        await peer.PutAsync(2, 8L, token);
+        await using var stale = await cache.SubscribeAsync(cancellationToken: token);
+        await using var view = await cache.OpenRecoveringQueryAsync(
+            Extractors.Identity<long>().AtLeast(10L), maxResults: 3, maxRecoveries: 2,
+            comparison: (a, b) => b.Value.CompareTo(a.Value), cancellationToken: token);
+        if (!view.IsReady || (await view.GetSnapshotAsync(token)).Single().Key != 1)
+        {
+            throw new InvalidDataException("Missing initial filtered snapshot.");
+        }
+
+        await peer.TruncateAsync(token);
+        await ExpectGapAsync(stale.Completion, "truncated", token);
+        while (view.RecoveryCount == 0 && !view.Completion.IsCompleted)
+        {
+            await Task.Delay(10, token);
+        }
+        if ((await view.GetSnapshotAsync(token)).Count != 0 || view.RecoveryCount != 1)
+        {
+            throw new InvalidDataException("The recovering view retained the pre-truncate snapshot.");
+        }
+        await using var current = await cache.SubscribeAsync(cancellationToken: token);
+        await stale.DisposeAsync();
+        await using var changes = current.ReadAllAsync(token).GetAsyncEnumerator();
+        foreach (var key in new[] { 3, 5, 4 })
+        {
+            await peer.PutAsync(key, key == 5 ? 9L : key * 10L, token);
+            if (!await changes.MoveNextAsync() || changes.Current.Key != key)
+            {
+                throw new InvalidDataException("The old listener detached its replacement.");
+            }
+        }
+        var rows = await view.GetSnapshotAsync(token);
+        if (!rows.Select(e => e.Key).SequenceEqual(new[] { 4, 3 }))
+        {
+            throw new InvalidDataException("The rebuilt view lost its ordering or filter.");
+        }
+
+        await peer.DestroyAsync(token);
+        await ExpectGapAsync(current.Completion, null, token);
+        await ExpectGapAsync(view.Completion, null, token);
+        if (view.IsReady || view.RecoveryCount != 1)
+        {
+            throw new InvalidDataException("The view attempted to recreate a destroyed cache.");
+        }
+        Console.WriteLine("Verified automatic query rebuild, registration isolation and terminal destruction.");
     }
 
     private static async Task VerifyViewsAsync(ICoherenceSession observer, ICoherenceSession writer)
