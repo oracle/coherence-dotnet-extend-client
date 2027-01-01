@@ -1,0 +1,30 @@
+# Typed gRPC cache interoperability
+
+CI runs this fixture on Linux, macOS and Windows. Run it locally from the repository root with Python 3.8+, Maven 3.9, JDK 21, the .NET 10 and 11 SDKs and access to the Maven and NuGet repositories. Leave loopback ports 18844 (cluster), 18845 (Extend) and 18846 (gRPC) free.
+
+```sh
+python3 tests/scripts/test-grpc-cache.py
+```
+
+The script uses the active YY.MM release and the snapshot at the end of the [CE release matrix](../scripts/coherence-releases.py). For each exact Maven version, it instruments both generations of the Java model, generates C# from the older generation and starts a single Java member with two proxies over the same POF-backed data. It runs both .NET targets, asks the newer Java model to read the result and stops the member. The six-line Extend matrix runs independently.
+
+## What the test exercises
+
+* Negotiate `CacheService` version 1, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
+* Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
+* Read and update an instrumented Java `@PortableType` using a composite key. Java verifies the changes and the preservation of unknown fields, an intermediate type and a nested record.
+* Delay encrypted responses on a loopback relay during the mutual TLS run. After the classic client observes a write, cancel the wait, exceed the deadline or disconnect. Check that the client reports an uncertain outcome and that a newer write survives. A late reply must not complete a different request.
+* Confirm a server-side destroy event invalidates the old proxy. Reacquisition must allocate a new, ready proxy.
+* Close the stream with an unconfirmed mutation pending. Check concurrent reads share one new authenticated stream and an individual cancellation does not disrupt it. Also close the session during negotiation and while a write is outstanding.
+* Restart the Java gRPC proxy with its `tls-files` socket provider. An ephemeral CA issues distinct client and server certificates for the test. Check rejection of an untrusted server and a missing client identity, then run cache operations over mutual TLS. The trust policy is local to the test session. The runner removes the temporary keys when the test ends.
+
+## Updating the wire definitions
+
+The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains four files from [Coherence CE at 25405df](https://github.com/oracle/coherence/tree/25405df553166412e0daefd866d68e21958aadb4/prj/coherence-grpc/src/main/proto).
+
+* `proxy_service_v1.proto`
+* `proxy_service_messages_v1.proto`
+* `common_messages_v1.proto`
+* `cache_service_messages_v1.proto`
+
+When updating, copy all four from one revision, update the link above and keep the upstream license headers. The local edits set `option csharp_namespace = "Oracle.Coherence.Client.Grpc.Protocol";`, remove unused imports and strip trailing whitespace. Keep the wire package, field numbers and service names intact. Building the provider regenerates internal C# bindings under `obj` with Grpc.Tools. Run the script above against both server versions before committing an update.

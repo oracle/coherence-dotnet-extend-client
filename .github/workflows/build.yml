@@ -231,3 +231,34 @@ jobs:
       env:
         COHERENCE_IMAGE: ${{ matrix.release.image }}
       run: bash tests/scripts/test-coherence-image.sh "$COHERENCE_IMAGE"
+
+  grpc-interop:
+    name: gRPC and Extend interoperability on ${{ matrix.os }}
+    needs: resolve-releases
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macOS-latest]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.x
+          11.x
+    - uses: actions/setup-java@v6
+      with:
+        distribution: 'oracle'
+        java-version: '21'
+    - name: Run gRPC and Extend interoperability on .NET 10 and 11
+      env:
+        COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-grpc-cache.py
+        } else {
+          python3 tests/scripts/test-grpc-cache.py
+        }

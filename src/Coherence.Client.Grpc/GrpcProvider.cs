@@ -1,0 +1,242 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+using System.Net.Security;
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Oracle.Coherence.Client.Grpc.Protocol;
+using Tangosol.Util;
+using Tangosol.IO.Pof;
+
+namespace Oracle.Coherence.Client.Grpc;
+
+/// <summary>Connection and POF settings captured when the gRPC provider is selected.</summary>
+public sealed class GrpcOptions
+{
+    /// <summary>Server cache factory scope. Empty selects the default scope.</summary>
+    public string Scope { get; set; } = "";
+
+    /// <summary>POF configuration file or assembly resource. Defaults to the application registry.</summary>
+    public string? PofConfiguration { get; set; }
+
+    /// <summary>Configure TLS for each HTTPS connection, including reconnects.</summary>
+    public Action<SslClientAuthenticationOptions>? ConfigureTls { get; set; }
+
+    /// <summary>Maximum wait for each initialization, heartbeat or cache response.</summary>
+    public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Interval between acknowledged heartbeats.</summary>
+    public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(30);
+}
+
+/// <summary>Connect a typed session to a Coherence ProxyService endpoint.</summary>
+public static class GrpcProvider
+{
+    /// <summary>Use CacheService over HTTP/2 with POF. No provider fallback or write replay.</summary>
+    public static CoherenceBuilder UseGrpc(this CoherenceBuilder builder, Uri endpoint,
+        Action<GrpcOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("http" or "https") ||
+            endpoint.PathAndQuery != "/" || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
+        {
+            throw new ArgumentException("Use an HTTP or HTTPS server address without a path or credentials.", nameof(endpoint));
+        }
+
+        var options = new GrpcOptions();
+        configure?.Invoke(options);
+        var scope = options.Scope ?? throw new ArgumentException("Scope cannot be null.", nameof(configure));
+        var pof = options.PofConfiguration;
+        var configureTls = options.ConfigureTls;
+        if (configureTls != null && endpoint.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new ArgumentException("TLS options require an HTTPS endpoint.", nameof(endpoint));
+        }
+        var timeout = options.RequestTimeout;
+        var heartbeat = options.HeartbeatInterval;
+        ValidateInterval(timeout, nameof(options.RequestTimeout));
+        ValidateInterval(heartbeat, nameof(options.HeartbeatInterval));
+        return builder.UseProvider(async token =>
+        {
+            var context = ConfigurablePofContext.CreateIsolated(pof, _ => { });
+            var init = CreateInit(scope, heartbeat);
+            Task<GrpcConnection> Open(CancellationToken ct) =>
+                GrpcConnection.ConnectAsync(endpoint, init, timeout, ct, configureTls);
+            var connection = await Open(token).ConfigureAwait(false);
+            return new GrpcSession(connection, context, Open);
+        });
+    }
+
+    private static void ValidateInterval(TimeSpan value, string name)
+    {
+        if (value.TotalMilliseconds is < 1 or > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(name, "Choose a positive interval in milliseconds.");
+        }
+    }
+
+    internal static InitRequest CreateInit(string scope, TimeSpan heartbeat) => new()
+    {
+        Scope = scope, Format = "pof", Protocol = "CacheService",
+        ProtocolVersion = 1, SupportedProtocolVersion = 1,
+        Heartbeat = (long)heartbeat.TotalMilliseconds
+    };
+}
+
+internal sealed class GrpcSession(GrpcConnection initial, IPofContext context,
+    Func<CancellationToken, Task<GrpcConnection>> connect) : ISessionTransport
+{
+    private readonly Lock _gate = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task<GrpcConnection> _current = Task.FromResult(initial);
+    private bool _closed;
+
+    internal sealed record Binding(GrpcConnection Connection, int Id);
+
+    internal async Task<Binding> AcquireAsync(string name, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Task<GrpcConnection> current;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_current.IsCompleted)
+            {
+                var previous = _current.IsCompletedSuccessfully ? _current.Result : null;
+                if (previous?.IsOpen != true)
+                {
+                    _current = ReplaceAsync(previous);
+                }
+            }
+            current = _current;
+        }
+
+        var connection = await current.WaitAsync(token).ConfigureAwait(false);
+        int id = await connection.EnsureAsync(name, token).ConfigureAwait(false);
+        return new Binding(connection, id);
+    }
+
+    private async Task<GrpcConnection> ReplaceAsync(GrpcConnection? previous)
+    {
+        // Publish the shared task before invoking any application TLS callback.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        if (previous != null)
+        {
+            await previous.DisposeAsync().ConfigureAwait(false);
+        }
+        return await connect(_shutdown.Token).ConfigureAwait(false);
+    }
+
+    public async Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token) =>
+        new GrpcCache(this, context, name, await AcquireAsync(name, token).ConfigureAwait(false));
+
+    public async ValueTask DisposeAsync()
+    {
+        Task<GrpcConnection> current;
+        lock (_gate)
+        {
+            _closed = true;
+            current = _current;
+        }
+        await _shutdown.CancelAsync().ConfigureAwait(false);
+        try
+        {
+            // ConnectAsync owns cleanup on failure, including a cancelled reconnect.
+            await ((Task)current).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (current.IsCompletedSuccessfully)
+            {
+                await current.Result.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _shutdown.Dispose();
+        }
+    }
+}
+
+internal sealed class GrpcCache(GrpcSession session, IPofContext context, string name, GrpcSession.Binding first)
+    : ICacheTransport
+{
+    private GrpcSession.Binding _binding = first;
+
+    public bool? IsDestroyed
+    {
+        get
+        {
+            var current = Volatile.Read(ref _binding);
+            if (current.Connection.WasDestroyed(current.Id))
+            {
+                return true;
+            }
+            return current.Connection.IsOpen ? false : null;
+        }
+    }
+
+    public async Task<bool> IsReadyAsync(CancellationToken token)
+    {
+        var response = await SendAsync(NamedCacheRequestType.IsReady, null, token).ConfigureAwait(false);
+        return response.Message.Unpack<BoolValue>().Value;
+    }
+
+    public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var response = await SendAsync(NamedCacheRequestType.Get,
+            new BytesValue { Value = Encode(key) }, token).ConfigureAwait(false);
+        var entry = response.Message.Unpack<OptionalValue>();
+        if (!entry.Present)
+        {
+            return default;
+        }
+        return new(true, SerializationHelper.FromBinary(new Binary(entry.Value.ToByteArray()), context));
+    }
+
+    public Task PutAsync(object key, object? value, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return SendAsync(NamedCacheRequestType.Put,
+            new PutRequest { Key = Encode(key), Value = Encode(value) }, token, name);
+    }
+
+    public Task RemoveAsync(object key, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return SendAsync(NamedCacheRequestType.Remove, new BytesValue { Value = Encode(key) }, token, name);
+    }
+
+    private async Task<NamedCacheResponse> SendAsync(NamedCacheRequestType type, IMessage? payload,
+        CancellationToken token, string? mutation = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var binding = Volatile.Read(ref _binding);
+        if (binding.Connection.WasDestroyed(binding.Id))
+        {
+            throw new InvalidOperationException("The cache was destroyed. Release this handle before reacquiring it.");
+        }
+        if (!binding.Connection.IsOpen)
+        {
+            var next = await session.AcquireAsync(name, token).ConfigureAwait(false);
+            Interlocked.CompareExchange(ref _binding, next, binding);
+            binding = next;
+        }
+
+        // Never retry after handing a request to a particular generation.
+        var request = new NamedCacheRequest { Type = type, CacheId = binding.Id };
+        if (payload != null)
+        {
+            request.Message = Any.Pack(payload);
+        }
+        return await binding.Connection.RequestAsync(request, token, mutation).ConfigureAwait(false);
+    }
+
+    // CacheService carries the Coherence binary envelope, including the serializer marker.
+    private ByteString Encode(object? value) =>
+        ByteString.CopyFrom(SerializationHelper.ToBinary(value, context).ToByteArray());
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

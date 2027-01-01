@@ -92,4 +92,4 @@ Extend checks for NamedCache protocol version 13 on the current channel. The ser
 - Pass a cancellation token as the final argument to bound a cache operation. Cancelling cache acquisition stops the caller's wait. The underlying classic connect, reconnect and cleanup methods run synchronously on background workers. A later acquisition or session disposal may need to wait for a cancelled connection attempt to finish or reach its configured timeout.
 - If a dispatched put or remove loses confirmation, `UncertainMutationException` reports that the server may have applied the operation. Reconcile the outcome before retrying. The provider does not replay the write.
 
-The classic synchronous `Tangosol.*` API remains available. This preview supports remote caches. Local caches, near caches, listeners, gRPC and Topics are outside this first typed API.
+The classic synchronous `Tangosol.*` API remains available. This preview supports remote caches. Local caches, near caches, listeners and Topics remain outside this first typed API. The experimental gRPC provider has its own `Coherence.Client.Grpc` package.

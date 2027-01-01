@@ -1,0 +1,363 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+using System.Net.Security;
+using System.Threading.Channels;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Grpc.Net.Client;
+using Oracle.Coherence.Client.Grpc.Protocol;
+
+namespace Oracle.Coherence.Client.Grpc;
+
+/// <summary>One CacheService subchannel. Each operation expects at most one data frame.</summary>
+internal sealed class GrpcConnection : IAsyncDisposable
+{
+    private readonly GrpcChannel _channel;
+    private readonly AsyncDuplexStreamingCall<ProxyRequest, ProxyResponse> _call;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Lock _gate = new();
+    private readonly Dictionary<long, Pending> _pending = new();
+    private readonly Channel<long> _outgoing = Channel.CreateUnbounded<long>(new() { SingleReader = true });
+    private readonly TimeSpan _timeout;
+    private readonly Task _reader;
+    private readonly Task _writer;
+    private Task _heartbeats = Task.CompletedTask;
+    private Exception? _failure;
+    private long _nextId;
+
+    private sealed class Pending(ProxyRequest request, string? mutation, CancellationToken token)
+    {
+        internal readonly TaskCompletionSource<ProxyResponse> Completion =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal ProxyRequest Request => request;
+        internal bool Cancelled => token.IsCancellationRequested;
+        internal ProxyResponse? Result { get; set; }
+        internal bool Dispatched { get; set; }
+
+        internal Exception LostConfirmation(Exception cause) =>
+            Dispatched && mutation != null ? new UncertainMutationException(mutation, cause) : cause;
+    }
+
+    private GrpcConnection(Uri endpoint, TimeSpan timeout, Action<SslClientAuthenticationOptions>? configureTls)
+    {
+        _timeout = timeout;
+        _channel = CreateChannel(endpoint, configureTls);
+        try
+        {
+            _call = new ProxyService.ProxyServiceClient(_channel).subChannel(cancellationToken: _stop.Token);
+        }
+        catch
+        {
+            _channel.Dispose();
+            _stop.Dispose();
+            throw;
+        }
+        _reader = ReadAsync();
+        _writer = WriteAsync();
+    }
+
+    private static GrpcChannel CreateChannel(Uri endpoint, Action<SslClientAuthenticationOptions>? configureTls)
+    {
+        if (configureTls == null)
+        {
+            return GrpcChannel.ForAddress(endpoint);
+        }
+
+        var handler = new SocketsHttpHandler();
+        try
+        {
+            configureTls(handler.SslOptions);
+            return GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
+            {
+                HttpHandler = handler,
+                DisposeHttpClient = true
+            });
+        }
+        catch
+        {
+            handler.Dispose();
+            throw;
+        }
+    }
+
+    internal InitResponse Negotiated { get; private set; } = new();
+    internal bool IsOpen => Volatile.Read(ref _failure) == null;
+
+    // IDs are meaningful only on the stream that issued them. Java allocates
+    // a new proxy on every EnsureCache, even for the same cache name.
+    private readonly Dictionary<string, Task<int>> _ids = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _destroyed = new();
+
+    internal bool WasDestroyed(int id)
+    {
+        lock (_gate)
+        {
+            return _destroyed.Contains(id);
+        }
+    }
+
+    internal Task<int> EnsureAsync(string name, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            if (!_ids.TryGetValue(name, out var opening) || opening.IsFaulted || opening.IsCanceled ||
+                (opening.IsCompletedSuccessfully && _destroyed.Contains(opening.Result)))
+            {
+                _ids[name] = opening = OpenAsync(name);
+            }
+            // A caller may stop waiting without cancelling a shared acquisition.
+            return opening.WaitAsync(token);
+        }
+    }
+
+    private async Task<int> OpenAsync(string name)
+    {
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.EnsureCache,
+            Message = Any.Pack(new EnsureCacheRequest { Cache = name })
+        };
+        return (await RequestAsync(request, _stop.Token).ConfigureAwait(false)).CacheId;
+    }
+
+    internal static async Task<GrpcConnection> ConnectAsync(Uri endpoint, InitRequest init,
+        TimeSpan timeout, CancellationToken token, Action<SslClientAuthenticationOptions>? configureTls = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var connection = new GrpcConnection(endpoint, timeout, configureTls);
+        try
+        {
+            var response = await connection.SendAsync(new ProxyRequest { Init = init }, null, token).ConfigureAwait(false);
+            var info = response.Init ?? throw new InvalidDataException("Missing CacheService initialization response.");
+            if (info.ProtocolVersion < init.SupportedProtocolVersion || info.ProtocolVersion > init.ProtocolVersion)
+            {
+                throw new NotSupportedException($"Unsupported CacheService version {info.ProtocolVersion}.");
+            }
+            connection.Negotiated = info;
+            await connection.PingAsync(token).ConfigureAwait(false);
+            connection._heartbeats = connection.HeartbeatAsync(TimeSpan.FromMilliseconds(init.Heartbeat));
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal async Task<NamedCacheResponse> RequestAsync(NamedCacheRequest request,
+        CancellationToken token, string? mutation = null)
+    {
+        var response = await SendAsync(new ProxyRequest { Message = Any.Pack(request) }, mutation, token)
+            .ConfigureAwait(false);
+        try
+        {
+            var result = response.Message.Unpack<NamedCacheResponse>();
+            // Java v1's response(int, Any) omits cacheId for scalar results.
+            // Match the outer request ID and require the expected payload type.
+            bool matches = request.Type switch
+            {
+                NamedCacheRequestType.EnsureCache => result.CacheId > 0,
+                NamedCacheRequestType.IsReady =>
+                    (result.CacheId == 0 || result.CacheId == request.CacheId) &&
+                    result.Message is { } ready && ready.Is(BoolValue.Descriptor),
+                NamedCacheRequestType.Put or NamedCacheRequestType.Remove =>
+                    (result.CacheId == 0 || result.CacheId == request.CacheId) &&
+                    result.Message is { } previous && previous.Is(BytesValue.Descriptor),
+                _ => result.CacheId == request.CacheId
+            };
+            if (result.Type != ResponseType.Message || !matches)
+            {
+                throw new InvalidDataException("Unexpected cache response type or cache ID.");
+            }
+            return result;
+        }
+        catch (Exception error) when (mutation != null)
+        {
+            throw new UncertainMutationException(mutation, error);
+        }
+    }
+
+    private async Task<ProxyResponse> SendAsync(ProxyRequest request, string? mutation, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var pending = new Pending(request, mutation, token);
+        lock (_gate)
+        {
+            if (_failure != null)
+            {
+                throw new IOException("The gRPC session is closed.", _failure);
+            }
+            request.Id = ++_nextId;
+            _pending.Add(request.Id, pending);
+            _outgoing.Writer.TryWrite(request.Id);
+        }
+
+        try
+        {
+            return await pending.Completion.Task.WaitAsync(_timeout, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        {
+            // A simultaneous response may have already won the race.
+            lock (_gate)
+            {
+                if (_pending.Remove(request.Id))
+                {
+                    if (pending.LostConfirmation(error) is UncertainMutationException uncertain)
+                    {
+                        throw uncertain;
+                    }
+                    throw;
+                }
+            }
+            return await pending.Completion.Task.ConfigureAwait(false);
+        }
+    }
+
+    private async Task WriteAsync()
+    {
+        try
+        {
+            // gRPC permits only one writer. Cancelled queue entries carry no payload.
+            await foreach (long id in _outgoing.Reader.ReadAllAsync(_stop.Token).ConfigureAwait(false))
+            {
+                ProxyRequest request;
+                lock (_gate)
+                {
+                    if (!_pending.TryGetValue(id, out var pending) || pending.Cancelled)
+                    {
+                        continue;
+                    }
+                    pending.Dispatched = true;
+                    request = pending.Request;
+                }
+                await _call.RequestStream.WriteAsync(request, _stop.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            Stop(error);
+        }
+    }
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            while (await _call.ResponseStream.MoveNext(_stop.Token).ConfigureAwait(false))
+            {
+                var response = _call.ResponseStream.Current;
+                if (response.Id == 0)
+                {
+                    if (response.Message?.Unpack<NamedCacheResponse>() is { Type: ResponseType.Destroyed } destroyed)
+                    {
+                        lock (_gate)
+                        {
+                            _destroyed.Add(destroyed.CacheId);
+                        }
+                    }
+                    continue;
+                }
+                Receive(response);
+            }
+            Stop(new EndOfStreamException("The gRPC proxy closed the response stream."));
+        }
+        catch (Exception error)
+        {
+            Stop(error);
+        }
+    }
+
+    private void Receive(ProxyResponse response)
+    {
+        lock (_gate)
+        {
+            if (!_pending.TryGetValue(response.Id, out var pending))
+            {
+                return; // Late frame for an operation that already ended.
+            }
+            if (response.Error != null)
+            {
+                _pending.Remove(response.Id);
+                pending.Completion.TrySetException(new InvalidOperationException(response.Error.Message));
+                return;
+            }
+            if (response.Message != null && pending.Request.Message != null && pending.Result == null)
+            {
+                // Wait for Complete before publishing a cache result.
+                pending.Result = response;
+                return;
+            }
+            var terminal = response.ResponseCase switch
+            {
+                ProxyResponse.ResponseOneofCase.Complete => pending.Result,
+                ProxyResponse.ResponseOneofCase.Init when pending.Request.Init != null => response,
+                ProxyResponse.ResponseOneofCase.Heartbeat when pending.Request.Heartbeat != null => response,
+                _ => null
+            };
+            _pending.Remove(response.Id);
+            if (terminal == null)
+            {
+                pending.Completion.TrySetException(pending.LostConfirmation(
+                    new InvalidDataException("Unexpected gRPC response sequence.")));
+                return;
+            }
+            pending.Completion.TrySetResult(terminal);
+        }
+    }
+
+    internal Task PingAsync(CancellationToken token) => SendAsync(new ProxyRequest
+    {
+        Heartbeat = new HeartbeatMessage { Ack = true, Uuid = Negotiated.Uuid }
+    }, null, token);
+
+    private async Task HeartbeatAsync(TimeSpan interval)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(interval);
+            while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false))
+            {
+                await PingAsync(_stop.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            Stop(error);
+        }
+    }
+
+    private void Stop(Exception reason)
+    {
+        lock (_gate)
+        {
+            if (_failure != null)
+            {
+                return;
+            }
+            Volatile.Write(ref _failure, reason);
+            _outgoing.Writer.TryComplete();
+            foreach (var pending in _pending.Values)
+            {
+                pending.Completion.TrySetException(pending.LostConfirmation(reason));
+            }
+            _pending.Clear();
+        }
+        _stop.Cancel();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Stop(new ObjectDisposedException(nameof(GrpcConnection)));
+        await Task.WhenAll(_reader, _writer, _heartbeats).ConfigureAwait(false);
+        _call.Dispose();
+        _channel.Dispose();
+        _stop.Dispose();
+    }
+}

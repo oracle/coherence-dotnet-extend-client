@@ -1,0 +1,268 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+using System.Net;
+using System.Net.Sockets;
+using Grpc.Core;
+using GrpcInterop;
+using Oracle.Coherence.Client;
+using Oracle.Coherence.Client.Extend;
+using Oracle.Coherence.Client.Grpc;
+using Oracle.Coherence.Client.Grpc.Protocol;
+using Tangosol.IO;
+using Tangosol.IO.Pof;
+using Tangosol.Net;
+using Tangosol.Run.Xml;
+
+if (args is ["certificates", var output])
+{
+    MutualTls.CreateCertificates(output);
+    return;
+}
+if (args is ["tls", var certs])
+{
+    await MutualTls.VerifyAsync(certs);
+    return;
+}
+
+var endpoint = new UriBuilder(Uri.UriSchemeHttp, IPAddress.Loopback.ToString(), 18846).Uri;
+try
+{
+    Coherence.CreateBuilder().UseGrpc(endpoint, o => o.ConfigureTls = _ => { });
+    throw new InvalidDataException("TLS options were ignored for an HTTP endpoint.");
+}
+catch (ArgumentException e) when (e.ParamName == "endpoint")
+{
+    Console.WriteLine("Rejected TLS options on a plaintext endpoint.");
+}
+
+var path = "tests/GrpcInterop/extend.xml";
+var init = GrpcProvider.CreateInit("", TimeSpan.FromSeconds(1));
+var timeout = TimeSpan.FromSeconds(10);
+await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, timeout, default))
+{
+    var info = connection.Negotiated;
+    Check(info.ProtocolVersion == 1 && !info.Uuid.IsEmpty, "Invalid negotiation");
+    Console.WriteLine($"{Environment.Version} negotiated CacheService {info.ProtocolVersion} with CE {info.Version}");
+    try
+    {
+        await connection.RequestAsync(new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.Get, CacheId = -1
+        }, default);
+        throw new InvalidDataException("A request for an unknown cache succeeded.");
+    }
+    catch (InvalidOperationException e)
+    {
+        Console.WriteLine($"Rejected unknown cache ID: {e.Message}");
+    }
+    var ensured = await connection.RequestAsync(new NamedCacheRequest
+    {
+        Type = NamedCacheRequestType.EnsureCache,
+        Message = Google.Protobuf.WellKnownTypes.Any.Pack(new EnsureCacheRequest { Cache = "grpc-proof" })
+    }, default);
+    try
+    {
+        await connection.RequestAsync(new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.Unknown, CacheId = ensured.CacheId
+        }, default);
+        throw new InvalidDataException("An unsupported cache operation succeeded.");
+    }
+    catch (InvalidOperationException)
+    {
+        Console.WriteLine("Rejected unsupported cache operation.");
+    }
+    await connection.PingAsync(default);
+}
+
+foreach (string reason in new[] { "protocol", "version" })
+{
+    var unsupported = init.Clone();
+    if (reason == "protocol")
+    {
+        unsupported.Protocol = "UnsupportedProtocol";
+    }
+    else
+    {
+        unsupported.ProtocolVersion = unsupported.SupportedProtocolVersion = int.MaxValue;
+    }
+    try
+    {
+        await using var rejected = await GrpcConnection.ConnectAsync(endpoint, unsupported, timeout, default);
+        throw new InvalidDataException($"An unsupported {reason} was accepted.");
+    }
+    catch (RpcException e) when (e.StatusCode == StatusCode.FailedPrecondition)
+    {
+        Console.WriteLine($"Rejected unsupported {reason}.");
+    }
+}
+
+using var pof = File.OpenText("tests/GrpcInterop/pof.xml");
+ConfigurablePofContext.DefaultPofConfig = XmlHelper.LoadXml(pof);
+using var config = File.OpenText(path);
+CacheFactory.Configure(XmlHelper.LoadXml(config), null);
+try
+{
+    const string name = "grpc-proof";
+    using var classic = CacheFactory.GetCache(name);
+    string key = Guid.NewGuid().ToString();
+    try
+    {
+        // Keep the port reserved but do not listen. A working classic proxy is
+        // available, so an implicit fallback would incorrectly succeed here.
+        using (var unused = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            unused.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            try
+            {
+                var port = ((IPEndPoint)unused.LocalEndPoint!).Port;
+                var unavailable = new UriBuilder(Uri.UriSchemeHttps, IPAddress.Loopback.ToString(), port).Uri;
+                await using var fallback = await Coherence.CreateBuilder().UseGrpc(unavailable).ConnectAsync();
+                throw new InvalidDataException("The client connected despite an unavailable gRPC proxy.");
+            }
+            catch (RpcException e) when (e.StatusCode == StatusCode.Unavailable)
+            {
+                Console.WriteLine("Unavailable gRPC endpoint failed without fallback.");
+            }
+        }
+        await VerifyCacheLifecycleAsync(endpoint, init, timeout);
+        classic[key] = "classic";
+        await using var extend = await Coherence.CreateBuilder().UseExtend(path).ConnectAsync();
+        await using (var grpc = await Coherence.CreateBuilder()
+            .UseGrpc(endpoint, o => o.PofConfiguration = "tests/GrpcInterop/pof.xml").ConnectAsync())
+        {
+            await RoundTripParcel(extend, grpc, args[0], args[1]);
+            await Update(extend, name, key, "classic", "extend");
+            await Update(grpc, name, key, "extend", "grpc");
+            Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
+            var remote = await grpc.GetCacheAsync<string, string?>(name);
+            var typed = await extend.GetCacheAsync<string, string?>(name);
+            await remote.PutAsync(key, null);
+            Check(await typed.GetAsync(key) == new CacheValue<string?>(true, null), "Extend lost a null");
+            Check(await remote.GetAsync(key) == new CacheValue<string?>(true, null), "gRPC lost a null");
+            await typed.RemoveAsync(key);
+            Check(!(await remote.GetAsync(key)).Found, "gRPC missed a removal");
+            await Task.WhenAll(Enumerable.Range(0, 32).Select(async i =>
+            {
+                string item = key + i;
+                await remote.PutAsync(item, item);
+                Check((await remote.GetAsync(item)).Value == item, "Mismatched request ID");
+                await remote.RemoveAsync(item);
+                Check(!(await typed.GetAsync(item)).Found, "Extend missed the gRPC removal");
+            }));
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+            try
+            {
+                await remote.PutAsync(key, "cancelled", cancelled.Token);
+                throw new InvalidDataException("A pre-cancelled mutation succeeded.");
+            }
+            catch (OperationCanceledException)
+            {
+                Check(!(await typed.GetAsync(key)).Found, "A pre-cancelled mutation reached storage");
+            }
+            await remote.PutAsync(key, "survived");
+        }
+        Check("survived".Equals(classic[key]), "Closing gRPC affected the classic consumer");
+        await Update(extend, name, key, "survived", "complete");
+        Console.WriteLine("Classic, typed Extend and gRPC shared POF data and closed independently.");
+    }
+    finally
+    {
+        classic.Remove(key);
+    }
+}
+finally
+{
+    CacheFactory.Shutdown();
+}
+
+static async Task VerifyCacheLifecycleAsync(Uri endpoint, InitRequest init, TimeSpan timeout)
+{
+    // Exercise the provider directly so this fixture also runs before the
+    // shared readiness API from the parallel Extend change is available.
+    const string name = "grpc-lifecycle";
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var token = deadline.Token;
+    var context = new ConfigurablePofContext();
+    Task<GrpcConnection> Open(CancellationToken ct) => GrpcConnection.ConnectAsync(endpoint, init, timeout, ct);
+    await using var session = new GrpcSession(await Open(token), context, Open);
+    var first = await session.AcquireAsync(name, token);
+    var cache = new GrpcCache(session, context, name, first);
+    Check(await cache.IsReadyAsync(token) && cache.IsDestroyed == false, "Expected a ready gRPC cache");
+    CacheFactory.DestroyCache(CacheFactory.GetCache(name));
+    while (cache.IsDestroyed != true)
+    {
+        await Task.Delay(20, token);
+    }
+    try
+    {
+        await cache.GetAsync("old", token);
+        throw new InvalidDataException("A destroyed handle remained usable.");
+    }
+    catch (InvalidOperationException)
+    {
+        Check(cache.IsDestroyed == true, "Lost the destruction event");
+    }
+    await cache.DisposeAsync();
+    var next = await session.AcquireAsync(name, token);
+    var replacement = new GrpcCache(session, context, name, next);
+    Check(next.Id != first.Id && await replacement.IsReadyAsync(token), "Reused a destroyed proxy");
+    await replacement.DisposeAsync();
+    Console.WriteLine("Verified gRPC readiness, destruction and reacquisition.");
+}
+
+static async Task RoundTripParcel(ICoherenceSession extend, ICoherenceSession grpc, string input, string output)
+{
+    // The Java model has a newer base, an intermediate class, a newer leaf
+    // and a nested record. All three .NET clients only know the old hierarchy.
+    var context = new ConfigurablePofContext();
+    using var reader = new DataReader(File.OpenRead(input));
+    var parcel = (Model.Parcel)context.Deserialize(reader);
+    const string name = "grpc-parcels";
+    using var classic = CacheFactory.GetCache(name);
+    var key = new Model.Asset { Name = "shipment", Number = 9000000001L };
+    try
+    {
+        classic[key] = parcel;
+        var first = await extend.GetCacheAsync<Model.Asset, Model.Parcel>(name);
+        var second = await grpc.GetCacheAsync<Model.Asset, Model.Parcel>(name);
+        var item = (await first.GetAsync(key)).Value ?? throw new InvalidDataException("Missing classic parcel");
+        item.Name = "updated";
+        await first.PutAsync(key, item);
+        var changed = (await second.GetAsync(key)).Value ?? throw new InvalidDataException("Missing Extend parcel");
+        Check(changed.Name == "updated", "Lost the base update");
+        changed.Weight = 29;
+        await second.PutAsync(key, changed);
+        var result = classic[key] as Model.Parcel ?? throw new InvalidDataException("Missing gRPC parcel");
+        Check(result.Weight == 29, "Lost the leaf update");
+        using var writer = new DataWriter(File.Create(output));
+        context.Serialize(writer, result);
+    }
+    finally
+    {
+        classic.Remove(key);
+    }
+}
+
+static async Task Update(ICoherenceSession session, string name, string key, string expected, string value)
+{
+    var cache = await session.GetCacheAsync<string, string?>(name);
+    Check((await cache.GetAsync(key)).Value == expected, $"Expected {expected} from {name}");
+    await cache.PutAsync(key, value);
+    await cache.ReleaseAsync();
+    var replacement = await session.GetCacheAsync<string, string?>(name);
+    Check((await replacement.GetAsync(key)).Value == value, "Release lost a mapping");
+}
+
+static void Check(bool condition, string reason)
+{
+    if (!condition)
+    {
+        throw new InvalidDataException(reason);
+    }
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SignAssembly>true</SignAssembly>
+    <PublicSign>true</PublicSign>
+    <AssemblyOriginatorKeyFile>../../keys/Coherence-AssemblyKey.snk</AssemblyOriginatorKeyFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Coherence.Client.Extend/Coherence.Client.Extend.csproj" />
+    <ProjectReference Include="../../src/Coherence.Client.Grpc/Coherence.Client.Grpc.csproj" />
+    <Compile Include="$(GeneratedModels)/Models.g.cs" />
+  </ItemGroup>
+</Project>
