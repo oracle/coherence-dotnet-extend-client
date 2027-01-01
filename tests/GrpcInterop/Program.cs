@@ -12,6 +12,7 @@ using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Grpc;
 using Oracle.Coherence.Client.Grpc.Protocol;
+using Oracle.Coherence.Client.Processing;
 using Tangosol.IO;
 using Tangosol.IO.Pof;
 using Tangosol.Net;
@@ -45,7 +46,7 @@ var timeout = TimeSpan.FromSeconds(10);
 await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, timeout, default))
 {
     var info = connection.Negotiated;
-    Check(info.ProtocolVersion == 1 && !info.Uuid.IsEmpty, "Invalid negotiation");
+    Check(info.ProtocolVersion == 2 && !info.Uuid.IsEmpty, "Invalid negotiation");
     Console.WriteLine($"{Environment.Version} negotiated CacheService {info.ProtocolVersion} with CE {info.Version}");
     try
     {
@@ -77,6 +78,40 @@ await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, 
         Console.WriteLine("Rejected unsupported cache operation.");
     }
     await connection.PingAsync(default);
+}
+
+// Pin a separate, genuine v1 stream on the same proxy. Neither query nor
+// mutation can dispatch operation 29 on this connection.
+var legacy = init.Clone();
+legacy.ProtocolVersion = 1;
+await using (var v1 = await GrpcConnection.ConnectAsync(endpoint, legacy, timeout, default))
+{
+    Check(v1.Negotiated.ProtocolVersion == 1, "Expected CacheService v1");
+    int id = await v1.EnsureAsync("grpc-proof", default);
+    var request = new NamedCacheRequest { CacheId = id, Type = NamedCacheRequestType.ContinuousAggregation };
+    foreach (bool query in new[] { true, false })
+    {
+        try
+        {
+            if (query)
+            {
+                await v1.RequestAsync(request, default);
+            }
+            else
+            {
+                await v1.RequestBatchAsync(request, 0, default, "grpc-proof");
+            }
+            throw new InvalidDataException("A v2 operation was accepted on a v1 connection.");
+        }
+        catch (NotSupportedException)
+        {
+            // Local version rejection leaves the stream usable.
+        }
+    }
+    var ready = await v1.RequestAsync(new NamedCacheRequest
+        { CacheId = id, Type = NamedCacheRequestType.IsReady }, default);
+    Check(ready.Message.Unpack<Google.Protobuf.WellKnownTypes.BoolValue>().Value, "v1 readiness failed");
+    Console.WriteLine("Verified CacheService v1 readiness and rejected continuous aggregation.");
 }
 
 foreach (string reason in new[] { "protocol", "version" })
@@ -142,6 +177,7 @@ try
             await CheckBatchAsync(grpc, extend);
             await CheckConditionalAsync(extend, grpc);
             await CheckConditionalAsync(grpc, extend);
+            await CheckAggregationAsync(grpc, extend);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
             Check("grpc".Equals(classic[key]), "Classic client did not see the gRPC write");
@@ -185,6 +221,37 @@ try
 finally
 {
     CacheFactory.Shutdown();
+}
+
+static async Task CheckAggregationAsync(ICoherenceSession grpc, ICoherenceSession extend)
+{
+    string name = $"grpc-aggregate-{Guid.NewGuid():N}";
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var token = limit.Token;
+    var cache = await grpc.GetCacheAsync<int, long>(name, token);
+    var peer = await extend.GetCacheAsync<int, long>(name, token);
+    await peer.PutAsync(1, 10, token);
+    await using var count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count(), token);
+    await using var sum = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.LongSum(), token);
+    try
+    {
+        await using var shared = await peer.RegisterContinuousAggregationAsync(ContinuousAggregations.Count(), token);
+        Check(await count.AggregateAsync(token) == 1 && await sum.AggregateAsync(token) == 10, "Wrong initial aggregate");
+        await cache.PutAsync(2, 20, token);
+        Check(await shared.AggregateAsync(token) == 2, "Extend missed a gRPC update");
+        await shared.DisposeAsync();
+        await peer.PutAsync(1, 15, token);
+        Check(await count.AggregateAsync(token) == 2 && await sum.AggregateAsync(token) == 35, "Wrong updated aggregate");
+        await peer.RemoveAsync(1, token);
+        await cache.RemoveAsync(2, token);
+        Check(await count.AggregateAsync(token) == 0 && await sum.AggregateAsync(token) == null, "Wrong empty aggregate");
+    }
+    finally
+    {
+        await sum.RemoveAsync(token);
+        await count.RemoveAsync(token);
+    }
+    Console.WriteLine("Verified CacheService v2 continuous count and sum with an Extend peer.");
 }
 
 static async Task CheckConditionalAsync(ICoherenceSession writer, ICoherenceSession reader)

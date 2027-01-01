@@ -14,8 +14,6 @@ using Tangosol.Net.Messaging.Impl;
 using Tangosol.Net.Messaging.Impl.CacheService;
 using Tangosol.Net.Messaging.Impl.NamedCache;
 using Tangosol.Util;
-using Tangosol.Util.Aggregator;
-using Tangosol.Util.Extractor;
 using Tangosol.Util.Filter;
 using Operation = Tangosol.Net.Messaging.Impl.NamedCache.ContinuousAggregationRequest.OperationCode;
 
@@ -143,12 +141,7 @@ internal sealed class ExtendCache(RemoteNamedCache initial, Func<RemoteNamedCach
         var request = (ContinuousAggregationRequest)endpoint.Channel.MessageFactory
             .CreateMessage(ContinuousAggregationRequest.TYPE_ID);
         request.Filter = AlwaysFilter.Instance;
-        request.Aggregator = kind switch
-        {
-            AggregateKind.Count => new Count(),
-            AggregateKind.LongSum => new LongSum(IdentityExtractor.Instance),
-            _ => throw new NotSupportedException($"Unsupported aggregation {kind}.")
-        };
+        request.Aggregator = CacheAggregators.Create(kind);
         request.Operation = action switch
         {
             AggregateAction.Register => Operation.Register,

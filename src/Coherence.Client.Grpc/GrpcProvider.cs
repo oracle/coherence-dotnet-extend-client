@@ -8,8 +8,11 @@ using System.Net.Security;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Oracle.Coherence.Client.Grpc.Protocol;
+using Oracle.Coherence.Client.Processing;
 using Tangosol.Util;
+using Tangosol.Util.Filter;
 using Tangosol.IO.Pof;
+using Operation = Oracle.Coherence.Client.Grpc.Protocol.ContinuousAggregationRequest.Types.Operation;
 
 namespace Oracle.Coherence.Client.Grpc;
 
@@ -82,7 +85,7 @@ public static class GrpcProvider
     internal static InitRequest CreateInit(string scope, TimeSpan heartbeat) => new()
     {
         Scope = scope, Format = "pof", Protocol = "CacheService",
-        ProtocolVersion = 1, SupportedProtocolVersion = 1,
+        ProtocolVersion = 2, SupportedProtocolVersion = 1,
         Heartbeat = (long)heartbeat.TotalMilliseconds
     };
 }
@@ -213,6 +216,37 @@ internal sealed class GrpcCache(GrpcSession session, IPofContext context, string
     {
         var response = await SendAsync(NamedCacheRequestType.IsReady, null, token).ConfigureAwait(false);
         return response.Message.Unpack<BoolValue>().Value;
+    }
+
+    public async Task<object?> ContinuousAggregationAsync(
+        AggregateKind kind, AggregateAction action, CancellationToken token)
+    {
+        var binding = await BindAsync(token).ConfigureAwait(false);
+        var payload = new ContinuousAggregationRequest
+        {
+            Operation = action switch
+            {
+                AggregateAction.Register => Operation.Register,
+                AggregateAction.Query => Operation.Query,
+                AggregateAction.Remove => Operation.Remove,
+                _ => throw new ArgumentOutOfRangeException(nameof(action))
+            },
+            Filter = Encode(AlwaysFilter.Instance),
+            Aggregator = Encode(CacheAggregators.Create(kind))
+        };
+        var request = new NamedCacheRequest
+        {
+            Type = NamedCacheRequestType.ContinuousAggregation, CacheId = binding.Id, Message = Any.Pack(payload)
+        };
+        // Use the same negotiated connection for the version check and dispatch.
+        if (action != AggregateAction.Query)
+        {
+            await binding.Connection.RequestBatchAsync(request, 0, token, name).ConfigureAwait(false);
+            return null;
+        }
+        var response = await binding.Connection.RequestAsync(request, token).ConfigureAwait(false);
+        var bytes = response.Message.Unpack<BytesValue>().Value;
+        return bytes.IsEmpty ? null : SerializationHelper.FromBinary(new Binary(bytes.ToByteArray()), context);
     }
 
     public async Task<CacheValue<object?>> GetAsync(object key, CancellationToken token)

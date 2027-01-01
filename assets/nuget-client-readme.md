@@ -77,7 +77,7 @@ Java needs tracing enabled with the W3C Trace Context propagator to correlate sp
 
 ## Readiness and cache lifetime
 
-Use `await orders.IsReadyAsync(cancellationToken)` to ask whether the cache can serve requests. A running proxy can return `false` while the cluster has no storage members. Readiness requires NamedCache protocol version 11. An older proxy raises `NotSupportedException` before any readiness request goes on the wire. The provider checks the version negotiated on each new connection. Treat transport errors and cancellation separately from a `false` response.
+Use `await orders.IsReadyAsync(cancellationToken)` to ask whether the cache can serve requests. A running proxy can return `false` while the cluster has no storage members. Readiness requires Extend NamedCache version 11 or gRPC CacheService version 1. An older Extend proxy raises `NotSupportedException` before any readiness request goes on the wire. The provider checks the version negotiated on each new connection. Treat transport errors and cancellation separately from a `false` response.
 
 The following properties read local state without connecting to a server.
 
@@ -122,7 +122,7 @@ Storage members build partial results at registration and update them as entries
 
 **Ownership matters.** Equal definitions on one cache share one cluster-wide registration, including across sessions. Only the owner should call `RemoveAsync`, which invalidates the registration for everyone. Disposing the handle, releasing the cache or closing the session only stops that caller's access. Remove an owned registration before releasing its cache. A reconnect can query an existing registration but never registers it again automatically. If a registration or removal loses confirmation after dispatch, `UncertainMutationException` indicates an unknown outcome.
 
-Extend checks for NamedCache protocol version 13 on the current channel. The service checks the advertised capability of its storage members. Unsupported operations raise `NotSupportedException`. Ordinary cache access remains available on older proxies.
+Continuous aggregation requires Extend NamedCache version 13 or gRPC CacheService version 2. Both providers check the current connection and raise `NotSupportedException` on older protocols. Ordinary cache access remains available. The service separately checks the capabilities of its storage members. The gRPC proxy can report a service rejection as an operation error even when the protocol supports the request.
 
 ## Results and cancellation
 

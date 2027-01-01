@@ -181,9 +181,18 @@ internal sealed class GrpcConnection : IAsyncDisposable
         }
     }
 
+    private void RequireSupportedOperation(NamedCacheRequestType type)
+    {
+        if (type == NamedCacheRequestType.ContinuousAggregation && Negotiated.ProtocolVersion < 2)
+        {
+            throw new NotSupportedException("Continuous aggregation requires CacheService version 2 or later.");
+        }
+    }
+
     internal async Task<NamedCacheResponse> RequestAsync(NamedCacheRequest request,
         CancellationToken token, string? mutation = null)
     {
+        RequireSupportedOperation(request.Type);
         var response = await SendAsync(new ProxyRequest { Message = Any.Pack(request) }, mutation, token)
             .ConfigureAwait(false);
         try
@@ -200,7 +209,7 @@ internal sealed class GrpcConnection : IAsyncDisposable
                 NamedCacheRequestType.IsReady =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
                     result.Message is { } ready && ready.Is(BoolValue.Descriptor),
-                NamedCacheRequestType.Put or NamedCacheRequestType.Remove =>
+                NamedCacheRequestType.Put or NamedCacheRequestType.Remove or NamedCacheRequestType.ContinuousAggregation =>
                     (result.CacheId == 0 || result.CacheId == request.CacheId) &&
                     result.Message is { } previous && previous.Is(BytesValue.Descriptor),
                 _ => result.CacheId == request.CacheId
@@ -220,6 +229,7 @@ internal sealed class GrpcConnection : IAsyncDisposable
     internal async Task<IReadOnlyList<ProxyResponse>> RequestBatchAsync(NamedCacheRequest request,
         int limit, CancellationToken token, string? mutation = null)
     {
+        RequireSupportedOperation(request.Type);
         var batch = new Batch(limit);
         await SendAsync(new ProxyRequest { Message = Any.Pack(request) }, mutation, token, batch).ConfigureAwait(false);
         return batch.Rows;

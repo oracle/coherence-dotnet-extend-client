@@ -10,7 +10,8 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 
 ## What the test exercises
 
-* Negotiate `CacheService` version 1, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
+* Negotiate `CacheService` version 2, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
+* Verify continuous count and sum with both providers. Negotiate a separate version 1 stream and check that it rejects continuous aggregation locally while readiness still works.
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
 * Send bulk writes in each direction. Check concurrent bulk replies with missing, repeated, composite and null-valued keys, server expiry and a lost bulk write acknowledgement.
 * Race conditional writers across providers, distinguish a stored null from an absent key and cancel a conditional insertion after the server applies it.
@@ -23,7 +24,7 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 
 ## Updating the wire definitions
 
-The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains four files from [Coherence CE at 25405df](https://github.com/oracle/coherence/tree/25405df553166412e0daefd866d68e21958aadb4/prj/coherence-grpc/src/main/proto).
+The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains four files from [Coherence CE 26.10](https://github.com/oracle/coherence/tree/23a7d3199a51e074e5507decc8b27b559fc86a4e/prj/coherence-grpc/src/main/proto), including CacheService v2 operation 29.
 
 * `proxy_service_v1.proto`
 * `proxy_service_messages_v1.proto`
