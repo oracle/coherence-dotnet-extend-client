@@ -46,6 +46,48 @@ var context = PofContext.CreateBuilder()
 
 Each annotated class in the inheritance chain has a separate indexed stream. Readers and writers receive the current level's `UserTypeId`. A shared `PofEvolution` retains each level's incoming version, unread fields and entire unknown levels. Register a base class separately if it also appears as a standalone value.
 
+## Preserve shared objects and cycles
+
+By default, a repeated object serializes by value. The default reader rejects identity markers and the default writer rejects cycles. For a graph of plain Java `PortableObjectSerializer` models, enable reference tracking explicitly.
+
+```csharp
+using Oracle.Coherence.Pof;
+
+var context = PofContext.CreateBuilder()
+    .Register<Node>(7300)
+    .EnableReferences(maxReferences: 1024)
+    .Build();
+
+var node = new Node { Label = "root" };
+node.Next = node;
+var copy = context.Deserialize<Node>(context.Serialize(node))!;
+Console.WriteLine(ReferenceEquals(copy, copy.Next)); // True
+
+public sealed class Node : IPortableObject
+{
+    public string? Label { get; set; }
+    public Node? Next { get; set; }
+
+    public void ReadExternal(IPofReader reader)
+    {
+        Label = reader.ReadString(0);
+        Next = (Node?)reader.ReadObject(1);
+    }
+
+    public void WriteExternal(IPofWriter writer)
+    {
+        writer.WriteString(0, Label);
+        writer.WriteObject(1, Next);
+    }
+}
+```
+
+On Java's `SimplePofContext`, use `setReferenceEnabled(true)` to produce these graphs. Each call starts a new identity table. Only registered model instances receive IDs. Two distinct instances that compare equal remain distinct. A reader can resolve references to the current object and its ancestors before their fields are fully populated. Defer logic that requires a complete graph until deserialization finishes.
+
+The reader also accepts ordinary by-value payloads. In a tracked graph every new model has a consecutive identity starting at one, and references must point to an existing identity. The default limit is 65,536 distinct models per tracked value, including the root. Repeated references do not count against this limit. Scalars remain by value.
+
+Use a separate context for evolvable or generated `@PortableType` models. The builder rejects a combination of reference tracking and `IEvolvablePortableObject` at build time. An unread field could contain an identity used elsewhere in the graph. Tracked models must have version zero and read every field. References inside collections and arrays are unsupported.
+
 ## Scalars and cache envelopes
 
 ```csharp
@@ -65,4 +107,4 @@ Strings default to standard UTF-8. When matching keys written by a Java peer usi
 
 ## Current limits
 
-Model properties can be scalars or registered objects. An evolvable model can also preserve unread wire data such as arrays, maps and dates without materializing them. The codec limits nesting to 64 levels and rejects identity and reference markers, cycles and unknown wire tags. Shared instances serialize by value. Both network providers still use the classic codec and its existing model contracts. Use the generator's default mode for those providers.
+Model properties can be scalars or registered objects. An evolvable model can also preserve unread wire data such as arrays, maps and dates without materializing them. The codec limits nesting to 64 levels and rejects unknown wire tags. Both network providers still use the classic codec and its existing model contracts. Use the generator's default mode for those providers.

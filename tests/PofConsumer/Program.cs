@@ -48,6 +48,7 @@ for (int i = 0; i < values.Length; i++)
 Console.WriteLine($"{identity} matched {values.Length} decorated Java keys using {encoding}.");
 
 PortableModels.Edit(args[0] + ".models", args[1] + ".models", encoding);
+ReferenceModels.Edit(args[0] + ".refs", args[1] + ".refs");
 #if INSTRUMENTED_MODELS
 InstrumentedModels.Edit(args[2], args[3], encoding);
 #else

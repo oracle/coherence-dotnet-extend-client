@@ -17,14 +17,14 @@ internal sealed class PofProperties(int typeId, int version)
     internal SortedDictionary<int, ReadOnlyMemory<byte>> Fields { get; } = new();
 
     /// <summary>Parse one complete user type, validating all value boundaries before exposing its fields.</summary>
-    internal static PofProperties Parse(ReadOnlyMemory<byte> payload, int depth)
+    internal static PofProperties Parse(ReadOnlyMemory<byte> payload, int depth, ReferenceCursor? cursor = null)
     {
         CheckDepth(depth);
         var input = payload.Span;
         int typeId = ReadNonNegative(ref input);
-        int version = ReadNonNegative(ref input);
+        int version = ReadVersion(ref input, cursor);
         var properties = new PofProperties(typeId, version);
-        ReadFields(ref input, depth, payload, properties);
+        ReadFields(ref input, depth, payload, properties, cursor);
         if (!input.IsEmpty)
         {
             throw new InvalidDataException("Trailing data after POF user type.");
@@ -42,9 +42,14 @@ internal sealed class PofProperties(int typeId, int version)
     }
 
     /// <summary>Encode properties in order, preserving the value bytes of every unknown property.</summary>
-    internal byte[] Encode()
+    internal byte[] Encode(int identity = 0)
     {
         var output = new ArrayBufferWriter<byte>();
+        if (identity != 0)
+        {
+            Append(PofTags.Identity);
+            Append(identity);
+        }
         Append(TypeId);
         Append(Version);
         foreach (var (index, value) in Fields)
@@ -72,7 +77,7 @@ internal sealed class PofProperties(int typeId, int version)
     }
 
     private static void ReadFields(ref ReadOnlySpan<byte> input, int depth,
-        ReadOnlyMemory<byte> payload = default, PofProperties? properties = null)
+        ReadOnlyMemory<byte> payload = default, PofProperties? properties = null, ReferenceCursor? cursor = null)
     {
         int previous = -1;
         while (true)
@@ -88,9 +93,19 @@ internal sealed class PofProperties(int typeId, int version)
             }
             previous = index;
             int before = input.Length;
-            SkipValue(ref input, depth + 1);
+            SkipValue(ref input, depth + 1, cursor: cursor);
             properties?.Fields.Add(index, payload.Slice(payload.Length - before, before - input.Length));
         }
+    }
+
+    private static int ReadVersion(ref ReadOnlySpan<byte> input, ReferenceCursor? cursor)
+    {
+        int version = ReadNonNegative(ref input);
+        if (cursor != null && version != 0)
+        {
+            throw new InvalidDataException("Versioned models cannot participate in a POF reference graph.");
+        }
+        return version;
     }
 
     private static int ReadNonNegative(ref ReadOnlySpan<byte> input)
@@ -110,15 +125,33 @@ internal sealed class PofProperties(int typeId, int version)
 
     // A property has no length prefix. Walk its actual wire shape to delimit it. This never
     // resolves a CLR type or constructs a model for an unknown field or hierarchy level.
-    private static void SkipValue(ref ReadOnlySpan<byte> input, int depth, int? uniformType = null)
+    private static void SkipValue(ref ReadOnlySpan<byte> input, int depth, int? uniformType = null,
+        ReferenceCursor? cursor = null)
     {
         CheckDepth(depth);
         int type = uniformType ?? PackedInteger.Read<int>(ref input);
+        if (cursor != null)
+        {
+            if (type == PofTags.Reference)
+            {
+                cursor.ReadReference(ref input);
+                return;
+            }
+            if (type == PofTags.Identity)
+            {
+                cursor.ReadDefinition(ref input);
+                type = ReadNonNegative(ref input);
+            }
+            else if (type >= 0)
+            {
+                throw new InvalidDataException("An unmarked user type cannot occur inside a POF reference graph.");
+            }
+        }
         switch (type)
         {
             case >= 0:
-                ReadNonNegative(ref input); // data version
-                ReadFields(ref input, depth);
+                ReadVersion(ref input, cursor);
+                ReadFields(ref input, depth, cursor: cursor);
                 return;
             case PofTags.Boolean:
             case PofTags.Int16:

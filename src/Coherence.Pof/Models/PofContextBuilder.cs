@@ -14,6 +14,7 @@ public sealed class PofContextBuilder
     private readonly Dictionary<Type, Registration> _registrations = new();
     private readonly Dictionary<int, Type> _owners = new();
     private PofStringEncoding _encoding;
+    private int _referenceLimit;
 
     /// <summary>Choose the string encoding to use for writes. Readers accept either Java encoding.</summary>
     public PofContextBuilder WithStringEncoding(PofStringEncoding encoding)
@@ -23,6 +24,19 @@ public sealed class PofContextBuilder
             throw new ArgumentOutOfRangeException(nameof(encoding));
         }
         _encoding = encoding;
+        return this;
+    }
+
+    /// <summary>Preserve shared instances and cycles among non-evolvable portable models.</summary>
+    /// <param name="maxReferences">Maximum distinct model identities in one value, including the root.</param>
+    /// <remarks>
+    /// The default is by-value serialization. Tracking requires a separate registry containing
+    /// only plain <see cref="IPortableObject"/> models that consume every property.
+    /// </remarks>
+    public PofContextBuilder EnableReferences(int maxReferences = 65_536)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxReferences);
+        _referenceLimit = maxReferences;
         return this;
     }
 
@@ -82,7 +96,17 @@ public sealed class PofContextBuilder
     }
 
     /// <summary>Take an immutable snapshot. Later changes to the builder affect only future contexts.</summary>
-    public PofContext Build() => new(_registrations, _encoding);
+    public PofContext Build()
+    {
+        // An opaque future field can contain an identity referenced by another field.
+        // Never mix such models with a stream-local identity table.
+        if (_referenceLimit != 0 && _registrations.Keys.Any(typeof(IEvolvablePortableObject).IsAssignableFrom))
+        {
+            throw new InvalidOperationException(
+                "Reference tracking and evolvable models require separate POF contexts.");
+        }
+        return new(_registrations, _encoding, _referenceLimit);
+    }
 
     private void EnsureAvailable(int typeId, Type type)
     {

@@ -10,7 +10,7 @@ namespace Oracle.Coherence.Pof;
 
 /// <summary>Match Java's sparse primitive encoding, preserving object type and explicit nulls.</summary>
 internal sealed class PropertyWriter(PofContext context, PofProperties properties, int depth,
-    HashSet<IPortableObject> active) : IPofWriter
+    WriteGraph graph) : IPofWriter
 {
     private int _lastIndex = -1;
 
@@ -113,5 +113,5 @@ internal sealed class PropertyWriter(PofContext context, PofProperties propertie
     }
 
     private void WriteValue(int index, object? value) =>
-        properties.Fields.Add(index, context.WriteValue(value, depth + 1, active));
+        properties.Fields.Add(index, context.WriteValue(value, depth + 1, graph));
 }
