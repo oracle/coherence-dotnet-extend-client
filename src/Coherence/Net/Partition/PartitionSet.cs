@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 using System;
 using System.Collections;
@@ -37,6 +37,20 @@ namespace Tangosol.Net.Partition
         /// </summary>
         public PartitionSet()
         { }
+
+        /// <summary>
+        /// Create an empty set for a cache service with the specified number of partitions.
+        /// </summary>
+        public PartitionSet(int partitionCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(partitionCount);
+            m_cPartitions = partitionCount;
+            m_alBits = new long[((partitionCount - 1) >> 6) + 1];
+            m_lTailMask = TailMask(partitionCount);
+        }
+
+        /// <summary>The total number of partitions in the service.</summary>
+        public int PartitionCount => m_cPartitions;
 
         #endregion
 
@@ -196,6 +210,13 @@ namespace Tangosol.Net.Partition
 
         #region helper methods
 
+        /// <summary>Keep only the low bits used by the final group of partitions.</summary>
+        private static long TailMask(int count)
+        {
+            int bits = count & 63;
+            return bits == 0 ? -1L : -1L >>> (64 - bits);
+        }
+
         /// <summary>
         /// Determine the number of trailing zero bits in the passed long value.
         /// </summary>
@@ -263,7 +284,7 @@ namespace Tangosol.Net.Partition
 
             m_cPartitions = cPartitions;
             m_alBits      = alBits;
-            m_lTailMask   = (long) (-1L >> (64 - (cPartitions & 63)));
+            m_lTailMask   = TailMask(cPartitions);
             m_cMarked     = -1;
 
             switch (format)

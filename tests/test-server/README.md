@@ -1,5 +1,5 @@
 #
-# Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 #
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # http://oss.oracle.com/licenses/upl.
@@ -46,3 +46,15 @@ CI runs this check on Linux, macOS and Windows using the [release resolver](../s
 For each runtime, the same typed cache handle must report not ready without storage, become ready after a storage member joins, and report unknown destruction state after the proxy stops. Replacing the proxy with the older version must disable readiness while keeping ordinary cache operations available. Finally, a classic client destroys that cache and the typed handle must observe the remote closure.
 
 The same fixture also verifies both continuous aggregation capability checks. A current proxy with [a storage member that withdraws its capability](../ExtendReadiness/LegacyStorage.java) rejects registration. A fully capable cluster accepts a count, and after reconnect to a legacy proxy the same handle must reject queries locally. This simulates the missing service advertisement on a modern Java member. The proxy downgrade uses an actual older release.
+
+## Fragment projection vectors
+
+[FragmentExtractorTests](../Coherence.Tests/Util/Extractor/FragmentExtractorTests.cs) compares the outgoing POF bytes with a Java projection and reads a nested result with null and positional attributes. To reproduce both hex strings using [FragmentVectors.java](../scripts/FragmentVectors.java), run the following from the repository root with JDK 21 and Maven. No cluster is needed.
+
+```sh
+cd tests/test-server
+mvn -q -s .mvn/settings.xml -Drevision=26.10 package org.apache.maven.plugins:maven-dependency-plugin:3.9.0:build-classpath -Dmdep.outputFile=target/fixture-classpath.txt
+java -cp "target/classes:$(cat target/fixture-classpath.txt)" ../scripts/FragmentVectors.java
+```
+
+The regular CI suites also invoke the projection against Java on each supported line. On CE 14.1.1.0.x they verify a local rejection and continued use of the same channel because that line lacks the fragment POF types.

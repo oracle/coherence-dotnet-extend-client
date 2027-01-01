@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1436,7 +1436,9 @@ namespace Tangosol.Util.Daemon.QueueProcessor.Service.Peer
                 EncodeMessage(message, writer, true);
                 EnforceMaxOutgoingMessageSize(writer.BaseStream.Length);
             }
-            catch (Exception e)
+            // A negotiated feature rejection leaves the channel usable. The
+            // buffer has not reached connection.Send and will be discarded.
+            catch (Exception e) when (e is not UnsupportedMessageFeatureException)
             {
                 OnMessageEncodeException(e, message);
                 throw;
