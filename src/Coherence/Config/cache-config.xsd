@@ -158,6 +158,14 @@
     </xs:annotation>
   </xs:element>
 
+  <xs:element name="scope-name" type="parameterizable-string">
+    <xs:annotation>
+      <xs:documentation>
+        Prefix an explicit proxy-service-name with this scope during discovery.
+      </xs:documentation>
+    </xs:annotation>
+  </xs:element>
+
   <xs:element name="scheme-name" type="xs:string">
     <xs:annotation>
       <xs:documentation>
@@ -367,6 +375,7 @@
       <xs:element ref="scheme-ref" minOccurs="0"/>
       <xs:element ref="service-name" minOccurs="0"/>
       <xs:element ref="cluster-name" minOccurs="0"/>
+      <xs:element ref="scope-name" minOccurs="0"/>
       <xs:element ref="proxy-service-name" minOccurs="0"/>
       <xs:element ref="operation-bundling" minOccurs="0"/>
       <xs:element ref="initiator-config" minOccurs="0"/>
@@ -1916,6 +1925,7 @@
       <xs:element ref="scheme-ref" minOccurs="0"/>
       <xs:element ref="service-name" minOccurs="0"/>
       <xs:element ref="cluster-name" minOccurs="0"/>
+      <xs:element ref="scope-name" minOccurs="0"/>
       <xs:element ref="proxy-service-name" minOccurs="0"/>
       <xs:element ref="initiator-config" minOccurs="0"/>
     </xs:sequence>

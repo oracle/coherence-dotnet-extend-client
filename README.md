@@ -364,6 +364,15 @@ From the repository root, run the suite for both .NET targets. The filter exclud
 dotnet test --filter FullyQualifiedName\!~Tangosol.Web
 ```
 
+To check compatibility with existing applications, run the following commands at the repository root in a checkout that includes [the baseline commit](https://github.com/oracle/coherence-dotnet-extend-client/commit/4fc55aab3a87d8834cd73310e4d26e258a1ded8e). Use `python` on Windows.
+
+```sh
+dotnet build --configuration Release
+python3 tests/scripts/test-classic-packages.py
+```
+
+The check compares both classic packages with the baseline using .NET SDK package validation. On each target framework it builds a fresh [consumer](tests/ClassicConsumer) from local NuGet packages and runs the baseline consumer again with just the two client assemblies replaced. It checks the loaded assembly identities, XML configuration, embedded resources and a custom POF round trip using a local cache. No server is required.
+
 ## Documentation
 
 To build Coherence for .NET API documentation, run the following command.  The API documentation can be viewed using Microsoft help viewer.
