@@ -1,0 +1,176 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+namespace Oracle.Coherence.Client;
+
+// Only the provider translates these operations into protocol messages.
+internal interface ISessionTransport : IAsyncDisposable
+{
+    Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token);
+}
+
+internal interface ICacheTransport : IAsyncDisposable
+{
+    Task<CacheValue<object?>> GetAsync(object key, CancellationToken token);
+    Task PutAsync(object key, object? value, CancellationToken token);
+    Task RemoveAsync(object key, CancellationToken token);
+}
+
+internal sealed class CoherenceSession(ISessionTransport transport) : ICoherenceSession
+{
+    // Serialize resource ownership changes, never cache reads and writes.
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private readonly Dictionary<string, CacheHandle> _caches = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Lock _disposeGate = new();
+    private Task? _disposal;
+    private volatile bool _disposed;
+
+    public async Task<INamedCache<TKey, TValue>> GetCacheAsync<TKey, TValue>(
+        string name, CancellationToken cancellationToken = default) where TKey : notnull
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ObjectDisposedException.ThrowIf(_shutdown.IsCancellationRequested, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        await _lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_caches.TryGetValue(name, out var existing))
+            {
+                return existing as NamedCache<TKey, TValue>
+                    ?? throw new InvalidOperationException($"Cache '{name}' is already open with different types.");
+            }
+
+            var cache = await transport.OpenCacheAsync(name, linked.Token).ConfigureAwait(false);
+            if (linked.IsCancellationRequested)
+            {
+                await cache.DisposeAsync().ConfigureAwait(false);
+                linked.Token.ThrowIfCancellationRequested();
+            }
+            var handle = new NamedCache<TKey, TValue>(this, name, cache);
+            _caches.Add(name, handle);
+            return handle;
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
+
+    private async Task ReleaseAsync(CacheHandle handle, CancellationToken token)
+    {
+        await _lifecycle.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            // A late dispose of an old handle must never release its replacement.
+            if (_caches.TryGetValue(handle.Name, out var current) && ReferenceEquals(current, handle))
+            {
+                _caches.Remove(handle.Name);
+                await handle.CloseAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_disposeGate)
+        {
+            return new(_disposal ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        await _shutdown.CancelAsync().ConfigureAwait(false);
+        await _lifecycle.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            _disposed = true;
+            try
+            {
+                await Task.WhenAll(_caches.Values.Select(handle => handle.CloseAsync())).ConfigureAwait(false);
+            }
+            finally
+            {
+                _caches.Clear();
+                await transport.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _lifecycle.Release();
+            _shutdown.Dispose();
+        }
+    }
+
+    private abstract class CacheHandle(CoherenceSession owner, string name, ICacheTransport cache)
+    {
+        private volatile bool _released;
+
+        public string Name { get; } = name;
+
+        protected ICacheTransport ActiveCache
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_released || owner._disposed, this);
+                return cache;
+            }
+        }
+
+        public Task ReleaseAsync(CancellationToken cancellationToken = default) =>
+            owner.ReleaseAsync(this, cancellationToken);
+
+        public ValueTask DisposeAsync() => new(ReleaseAsync());
+
+        internal async Task CloseAsync()
+        {
+            _released = true;
+            await cache.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed class NamedCache<TKey, TValue>(CoherenceSession session, string name, ICacheTransport cache)
+        : CacheHandle(session, name, cache), INamedCache<TKey, TValue> where TKey : notnull
+    {
+        public async Task<CacheValue<TValue>> GetAsync(TKey key, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            var entry = await ActiveCache.GetAsync(key, cancellationToken).ConfigureAwait(false);
+            if (!entry.Found)
+            {
+                return default;
+            }
+            if (entry.Value is TValue value)
+            {
+                return new(true, value);
+            }
+            if (entry.Value is null && default(TValue) is null)
+            {
+                return new(true, default);
+            }
+            throw new InvalidCastException(
+                $"Cache '{Name}' returned {entry.Value?.GetType().FullName ?? "null"} for {typeof(TValue).FullName}.");
+        }
+
+        public Task PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.PutAsync(key, value, cancellationToken);
+        }
+
+        public Task RemoveAsync(TKey key, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return ActiveCache.RemoveAsync(key, cancellationToken);
+        }
+    }
+}

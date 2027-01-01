@@ -49,8 +49,11 @@ for ((attempt = 0; attempt < 90; attempt++)); do
         http://127.0.0.1:30000/management/coherence/cluster) &&
         [[ "$status" == 200 || "$status" == 401 ]] &&
         (: </dev/tcp/127.0.0.1/20000) 2>/dev/null; then
-        printf 'Testing Extend against %s\n' "$image"
-        timeout 30s dotnet run --project tests/Coherence.ExtendSmoke --configuration Release --no-build
+        for framework in net10.0 net11.0; do
+            printf 'Testing classic and typed Extend on %s against %s\n' "$framework" "$image"
+            timeout 30s dotnet run --project tests/Coherence.ExtendSmoke --configuration Release \
+                --framework "$framework" --no-build
+        done
         exit 0
     fi
     sleep 1

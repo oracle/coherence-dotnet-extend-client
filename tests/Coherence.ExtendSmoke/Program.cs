@@ -4,53 +4,54 @@
 
 using System;
 using System.IO;
+using Oracle.Coherence.Client;
+using Oracle.Coherence.Client.Extend;
 using Tangosol.Net;
 using Tangosol.Run.Xml;
 
-using var config = new StringReader("""
-    <cache-config xmlns="http://schemas.tangosol.com/cache">
-      <caching-scheme-mapping>
-        <cache-mapping>
-          <cache-name>*</cache-name>
-          <scheme-name>extend-smoke</scheme-name>
-        </cache-mapping>
-      </caching-scheme-mapping>
-      <caching-schemes>
-        <remote-cache-scheme>
-          <scheme-name>extend-smoke</scheme-name>
-          <service-name>ExtendSmoke</service-name>
-          <initiator-config>
-            <tcp-initiator>
-              <remote-addresses>
-                <socket-address>
-                  <address>127.0.0.1</address>
-                  <port>20000</port>
-                </socket-address>
-              </remote-addresses>
-            </tcp-initiator>
-            <outgoing-message-handler>
-              <request-timeout>5s</request-timeout>
-            </outgoing-message-handler>
-            <connect-timeout>5s</connect-timeout>
-          </initiator-config>
-        </remote-cache-scheme>
-      </caching-schemes>
-    </cache-config>
-    """);
-
+const string name = "extend-smoke";
+string path = args.Length > 0 ? args[0] : Path.Combine(AppContext.BaseDirectory, "coherence-cache-config.xml");
+using var config = File.OpenText(path);
 CacheFactory.Configure(XmlHelper.LoadXml(config), null);
 try
 {
-    using var cache = CacheFactory.GetCache("extend-smoke");
-    const string key = "probe";
+    using var cache = CacheFactory.GetCache(name);
+    string key = Guid.NewGuid().ToString();
     string value = Guid.NewGuid().ToString();
-    cache[key] = value;
-    if (!value.Equals(cache[key]))
+    try
     {
-        throw new InvalidOperationException("The Extend cache did not return the stored value.");
+        cache[key] = value;
+        if (!value.Equals(cache[key]))
+        {
+            throw new InvalidOperationException("The classic client did not read its write.");
+        }
+
+        await using (var session = await Coherence.CreateBuilder().UseExtend(path).ConnectAsync())
+        {
+            var typed = await session.GetCacheAsync<string, string>(name);
+            if ((await typed.GetAsync(key)) != new CacheValue<string>(true, value))
+            {
+                throw new InvalidOperationException("The typed client did not read the classic write.");
+            }
+            await typed.PutAsync(key, "updated");
+            await typed.ReleaseAsync();
+            var reopened = await session.GetCacheAsync<string, string>(name);
+            if ((await reopened.GetAsync(key)).Value != "updated")
+            {
+                throw new InvalidOperationException("Releasing the handle lost the update.");
+            }
+        }
+
+        if (!"updated".Equals(cache[key]))
+        {
+            throw new InvalidOperationException("The classic client did not read the typed write after disposal.");
+        }
     }
-    cache.Remove(key);
-    Console.WriteLine("Extend cache write, read, and remove succeeded.");
+    finally
+    {
+        cache.Remove(key);
+    }
+    Console.WriteLine("Classic and typed Extend clients shared data and closed independently.");
 }
 finally
 {

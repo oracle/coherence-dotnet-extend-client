@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 using Tangosol.IO;
 using Tangosol.Net.Impl;
@@ -172,6 +173,8 @@ namespace Tangosol.Net.Messaging.Impl
             get { return m_isOpen; }
             set { m_isOpen = value; }
         }
+
+        internal Task Closing => Volatile.Read(ref m_closing)?.Task;
 
         /// <summary>
         /// Peer notification flag used when the Connection is closed upon
@@ -399,6 +402,11 @@ namespace Tangosol.Net.Messaging.Impl
                 return false;
             }
 
+            // Publish the handoff before cancelling pending requests. If the gate
+            // is busy, CloseOnExit completes this same task once it can close.
+            var closing = LazyInitializer.EnsureInitialized(ref m_closing,
+                () => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
             // close all open Channels, except for "Channel0"
             Channel    channel0;
             ILongArray channels = Channels;
@@ -466,6 +474,7 @@ namespace Tangosol.Net.Messaging.Impl
                     PeerId = null;
 
                     IsOpen = false;
+                    closing.TrySetResult();
                 }
                 else
                 {
@@ -827,6 +836,7 @@ namespace Tangosol.Net.Messaging.Impl
             channel0.Serializer     = manager.EnsureSerializer();
             channel0.OpenInternal();
 
+            Volatile.Write(ref m_closing, null);
             IsOpen = true;
 
             // note that we do not notify the ConnectionManager that the
@@ -1647,6 +1657,8 @@ namespace Tangosol.Net.Messaging.Impl
         /// Determine if the Connection is open.
         /// </summary>
         private volatile bool m_isOpen;
+
+        private TaskCompletionSource m_closing;
 
         /// <summary>
         /// The send time of the last outstanding <b>PingRequest</b> or 0 if

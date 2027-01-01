@@ -293,8 +293,7 @@ namespace Tangosol.Net.Impl
         /// </param>
         public override void OnConnectionClosed(object sender, ConnectionEventArgs evt)
         {
-            ReleaseCaches();
-
+            ReleaseDisconnectedCaches(evt.Connection);
             base.OnConnectionClosed(sender, evt);
         }
 
@@ -316,8 +315,7 @@ namespace Tangosol.Net.Impl
         /// </param>
         public override void OnConnectionError(object sender, ConnectionEventArgs evt)
         {
-            ReleaseCaches();
-
+            ReleaseDisconnectedCaches(evt.Connection);
             base.OnConnectionError(sender, evt);
         }
 
@@ -344,6 +342,20 @@ namespace Tangosol.Net.Impl
             IConnectionInitiator initiator = Initiator;
             initiator.RegisterProtocol(CacheServiceProtocol.Instance);
             initiator.RegisterProtocol(NamedCacheProtocol.Instance);
+        }
+
+        private void ReleaseDisconnectedCaches(IConnection connection)
+        {
+            // Serialize with EnsureCache. A delayed notification for a previous
+            // connection must never close the replacement cache channels.
+            using (BlockingLock l = BlockingLock.Lock(StoreRemoteNamedCache))
+            {
+                IChannel current = Channel;
+                if (current == null || ReferenceEquals(current.Connection, connection))
+                {
+                    ReleaseCaches();
+                }
+            }
         }
 
         #endregion

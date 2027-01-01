@@ -11,6 +11,7 @@ using System.IO;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 using Tangosol.IO;
 using Tangosol.IO.Pof;
@@ -108,6 +109,8 @@ namespace Tangosol.Net.Messaging.Impl
             get { return m_isOpen; }
             set { m_isOpen = value; }
         }
+
+        internal Task Closing => (Connection as Connection)?.Closing ?? Volatile.Read(ref m_closing)?.Task;
 
         /// <summary>
         /// If <b>true</b>, the <b>Thread</b> that is currently executing
@@ -440,6 +443,11 @@ namespace Tangosol.Net.Messaging.Impl
                 return false;
             }
 
+            // Publish the handoff before cancelling pending requests. If the gate
+            // is busy, CloseOnExit completes this same task once it can close.
+            var closing = LazyInitializer.EnsureInitialized(ref m_closing,
+                () => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
             // cancel all pending requests and hold synchronization on the
             // request array while closing to prevent new requests from
             // being registered
@@ -500,6 +508,7 @@ namespace Tangosol.Net.Messaging.Impl
                         }
 
                         IsOpen = false;
+                        closing.TrySetResult();
                     }
                     else
                     {
@@ -735,6 +744,10 @@ namespace Tangosol.Net.Messaging.Impl
             try
             {
                 message.Channel = this;
+                if (message is IRequest { Status: Request.RequestStatus status })
+                {
+                    status.DispatchStarted = true;
+                }
                 ConnectionManager.Post(message);
             }
             catch (Exception e)
@@ -883,6 +896,7 @@ namespace Tangosol.Net.Messaging.Impl
             Debug.Assert(MessageFactory != null);
             Debug.Assert(Serializer     != null);
 
+            Volatile.Write(ref m_closing, null);
             IsOpen = true;
 
             // notify the receiver that the Channel is open
@@ -1037,15 +1051,8 @@ namespace Tangosol.Net.Messaging.Impl
                             {
                                 object result = response.Result;
 
-                                // cancel the Status
-                                if (result is Exception)
-                                {
-                                    status.Cancel((Exception) result);
-                                }
-                                else
-                                {
-                                    status.Cancel(new Exception(Convert.ToString(result)));
-                                }
+                                status.Cancel(result as Exception ?? new Exception(Convert.ToString(result)),
+                                    hasFailureResponse: true);
                             }
                             else
                             {
@@ -1186,9 +1193,20 @@ namespace Tangosol.Net.Messaging.Impl
             }
 
             IStatus status = RegisterRequest(request);
-            Post(request);
-
-            return status;
+            try
+            {
+                Post(request);
+                return status;
+            }
+            catch (Exception e)
+            {
+                // GateEnter can fail before Post reaches its own exception handler.
+                if (!status.IsClosed)
+                {
+                    status.Cancel(e);
+                }
+                throw;
+            }
         }
 
         /// <summary>
@@ -1929,6 +1947,8 @@ namespace Tangosol.Net.Messaging.Impl
         /// <b>true</b> if the Channel is open; <b>false</b> otherwise.
         /// </summary>
         private volatile bool m_isOpen;
+
+        private TaskCompletionSource m_closing;
 
         /// <summary>
         /// The optional <b>IReceiver</b> that processes unsolicited

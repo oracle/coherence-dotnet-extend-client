@@ -769,6 +769,22 @@ namespace Tangosol.IO.Pof
 
         #region Internal methods
 
+        // Session registrations must never enter the process-wide, URI-keyed
+        // configuration cache. Build a private snapshot, including serializers.
+        internal static ConfigurablePofContext CreateIsolated(string locator, Action<IXmlElement> configure)
+        {
+            var context = new ConfigurablePofContext();
+            context.m_configFile = locator == null ? DefaultPofConfigResource : ResourceLoader.GetResource(locator);
+            context.m_xml = locator == null
+                ? (IXmlElement) LoadDefaultPofConfig().Clone()
+                : XmlHelper.LoadResource(context.m_configFile, PofConfigDescription);
+            configure(context.m_xml);
+            context.m_cfg = context.CreatePofConfig();
+            context.m_xml = context.m_cfg.m_xml;
+            context.m_isReferenceEnabled = context.m_cfg.m_isReferenceEnabled;
+            return context;
+        }
+
         /// <summary>
         /// Load and return the default XML POF configuration.
         /// </summary>
@@ -785,12 +801,12 @@ namespace Tangosol.IO.Pof
                 var resource = coherence?.PofConfig ?? DefaultPofConfigResource;
                 try
                 {
-                    config = XmlHelper.LoadResource(resource, "POF configuration");
+                    config = XmlHelper.LoadResource(resource, PofConfigDescription);
                 }
                 catch (Exception e) when(e.InnerException is IOException)
                 {
                     config = XmlHelper.LoadResource(
-                        ResourceLoader.GetResource( "assembly://Coherence/Tangosol.Config/coherence-pof-config.xml"), "POF configuration");
+                        ResourceLoader.GetResource( "assembly://Coherence/Tangosol.Config/coherence-pof-config.xml"), PofConfigDescription);
                 }
             }
             return config;
@@ -1079,7 +1095,7 @@ namespace Tangosol.IO.Pof
             if (xmlConfig == null)
             {
                 xmlConfig = XmlHelper.LoadResource(m_configFile,
-                        "POF configuration");
+                        PofConfigDescription);
             }
 
             // extract options
@@ -1723,6 +1739,8 @@ namespace Tangosol.IO.Pof
         #endregion
 
         #region Data members
+
+        private const string PofConfigDescription = "POF configuration";
 
         /// <summary>
         /// The default location of the POF configuration file.

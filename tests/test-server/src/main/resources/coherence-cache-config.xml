@@ -160,6 +160,9 @@
           <lock-enabled>true</lock-enabled>
         </cache-service-proxy>
       </proxy-config>
+      <!-- The fault-injection bridge must stay in the path for every reply.
+           The main ExtendTcpProxyService still tests server-side redirection. -->
+      <load-balancer>client</load-balancer>
       <autostart>true</autostart>
     </proxy-scheme>
 
@@ -228,6 +231,21 @@
     <!-- Only the scoped name is registered. The client must discover the assigned port. -->
     <proxy-scheme>
       <service-name>Orders:ScopedProxy</service-name>
+      <acceptor-config>
+        <tcp-acceptor>
+          <local-address>
+            <address>127.0.0.1</address>
+            <port>0</port>
+          </local-address>
+        </tcp-acceptor>
+        <serializer>pof</serializer>
+      </acceptor-config>
+      <autostart>true</autostart>
+    </proxy-scheme>
+
+    <!-- A second scoped route to the same storage for session isolation tests. -->
+    <proxy-scheme>
+      <service-name>Billing:ScopedProxy</service-name>
       <acceptor-config>
         <tcp-acceptor>
           <local-address>

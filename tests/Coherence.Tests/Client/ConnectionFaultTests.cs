@@ -1,0 +1,278 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+
+using NUnit.Framework;
+using Oracle.Coherence.Client;
+using Oracle.Coherence.Client.Extend;
+using Tangosol.Net;
+using Check = NUnit.Framework.Assert;
+
+namespace Tangosol.Client;
+
+/// <summary>Hold real Extend replies after the proxy has executed an operation.</summary>
+[TestFixture]
+public class ConnectionFaultTests
+{
+    private const string Name = "dist-typed-faults";
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
+
+    [TestCase("cancel")]
+    [TestCase("timeout")]
+    [TestCase("disconnect")]
+    [TestCase("dispose")]
+    [TestCase("remove")]
+    public async Task LostWriteConfirmationIsNeverReplayed(string fault)
+    {
+        await using var link = new TestLink(fault == "timeout" ? "1500ms" : "10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        var cache = await session.GetCacheAsync<string, string>(Name);
+        using var classic = CacheFactory.GetCache(Name);
+        string key = Guid.NewGuid().ToString();
+        using var source = new CancellationTokenSource();
+        try
+        {
+            if (fault == "remove")
+            {
+                classic[key] = "original";
+            }
+            var reply = link.HoldReply();
+            Task mutation = fault == "remove" ? cache.RemoveAsync(key, source.Token)
+                : cache.PutAsync(key, "sent", source.Token);
+            await reply.WaitAsync(Limit);
+            if (fault == "remove")
+            {
+                Assert.IsFalse(classic.Contains(key));
+            }
+            else
+            {
+                Assert.AreEqual("sent", classic[key]);
+            }
+            classic[key] = "later";
+            switch (fault)
+            {
+                case "cancel":
+                    source.Cancel();
+                    break;
+                case "remove":
+                case "disconnect":
+                    link.Disconnect();
+                    break;
+                case "dispose":
+                    await session.DisposeAsync().AsTask().WaitAsync(Limit);
+                    break;
+            }
+            await Check.ThatAsync(() => mutation.WaitAsync(Limit), Throws.TypeOf<UncertainMutationException>());
+            Exception cause = mutation.Exception.InnerException.InnerException;
+            if (fault == "cancel")
+            {
+                Assert.IsInstanceOf<OperationCanceledException>(cause);
+            }
+            if (fault == "timeout")
+            {
+                Assert.IsInstanceOf<RequestTimeoutException>(cause);
+            }
+            link.Resume();
+            if (fault != "dispose")
+            {
+                // A late reply cannot satisfy a subsequent read. Concurrent
+                // callers on a disconnected handle share one new connection.
+                var reads = await Task.WhenAll(Enumerable.Range(0, 16)
+                    .Select(_ => cache.GetAsync(key))).WaitAsync(Limit);
+                Assert.IsTrue(reads.All(value => value == new CacheValue<string>(true, "later")));
+                Assert.AreEqual(fault is "disconnect" or "remove" ? 2 : 1, link.Connections);
+            }
+            Assert.AreEqual("later", classic[key]);
+        }
+        finally
+        {
+            link.Resume();
+            classic.Remove(key);
+        }
+    }
+
+    [Test]
+    public async Task CancelledColdOpenDoesNotReleaseItsReplacement()
+    {
+        await using var link = new TestLink("10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        using var source = new CancellationTokenSource();
+        var handshake = link.HoldReply();
+        var opening = session.GetCacheAsync<string, string>(Name, source.Token);
+        try
+        {
+            await handshake.WaitAsync(Limit);
+            source.Cancel();
+            await Check.ThatAsync(() => opening.WaitAsync(TimeSpan.FromSeconds(3)),
+                Throws.InstanceOf<OperationCanceledException>());
+        }
+        finally
+        {
+            link.Resume();
+        }
+
+        var replacement = await session.GetCacheAsync<string, string>(Name).WaitAsync(Limit);
+        Assert.IsFalse((await replacement.GetAsync(Guid.NewGuid().ToString())).Found);
+    }
+
+    [Test]
+    public async Task DisposalCancelsWaitingAcquisitionsAndDrainsTheColdOpen()
+    {
+        await using var link = new TestLink("10s");
+        await using var session = await Coherence.CreateBuilder().UseExtend(link.Config).ConnectAsync();
+        var handshake = link.HoldReply();
+        var opening = session.GetCacheAsync<string, string>(Name);
+        try
+        {
+            await handshake.WaitAsync(Limit);
+            var queued = session.GetCacheAsync<string, string>(Name);
+            var dispose = session.DisposeAsync().AsTask();
+            var concurrentDispose = session.DisposeAsync().AsTask();
+            await Check.ThatAsync(() => opening.WaitAsync(TimeSpan.FromSeconds(3)),
+                Throws.InstanceOf<OperationCanceledException>());
+            await Check.ThatAsync(() => queued.WaitAsync(TimeSpan.FromSeconds(3)),
+                Throws.InstanceOf<OperationCanceledException>());
+            link.Resume();
+            await Task.WhenAll(dispose, concurrentDispose).WaitAsync(Limit);
+            await Check.ThatAsync(() => session.GetCacheAsync<string, string>(Name),
+                Throws.TypeOf<ObjectDisposedException>());
+        }
+        finally
+        {
+            link.Resume();
+        }
+    }
+
+    /// <summary>Loopback bridge to the fixture's unfiltered POF proxy. No frame parsing.</summary>
+    private sealed class TestLink : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _serving;
+        private volatile TcpClient _current;
+        private volatile TaskCompletionSource _arrived;
+        private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _connections;
+
+        public TestLink(string timeout)
+        {
+            _listener.Start();
+            int port = ((IPEndPoint) _listener.LocalEndpoint).Port;
+            File.WriteAllText(Config, $"""
+                <cache-config xmlns="http://schemas.tangosol.com/cache">
+                  <caching-scheme-mapping>
+                    <cache-mapping><cache-name>*</cache-name><scheme-name>fault</scheme-name></cache-mapping>
+                  </caching-scheme-mapping>
+                  <caching-schemes>
+                    <remote-cache-scheme>
+                      <scheme-name>fault</scheme-name><service-name>FaultClient</service-name>
+                      <initiator-config>
+                        <tcp-initiator><remote-addresses><socket-address>
+                          <address>127.0.0.1</address><port>{port}</port>
+                        </socket-address></remote-addresses></tcp-initiator>
+                        <outgoing-message-handler><request-timeout>{timeout}</request-timeout></outgoing-message-handler>
+                        <connect-timeout>10s</connect-timeout>
+                      </initiator-config>
+                    </remote-cache-scheme>
+                  </caching-schemes>
+                </cache-config>
+                """);
+            _serving = ServeAsync(_stop.Token);
+        }
+
+        public string Config { get; } = Path.GetTempFileName();
+        public int Connections => Volatile.Read(ref _connections);
+
+        public Task HoldReply()
+        {
+            _arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _arrived.Task;
+        }
+
+        public void Resume() => _resume.TrySetResult();
+
+        public void Disconnect()
+        {
+            _current.Dispose();
+            Resume();
+        }
+
+        private async ValueTask<TcpClient> AcceptAsync(CancellationToken token)
+        {
+            try
+            {
+                return await _listener.AcceptTcpClientAsync(token);
+            }
+            catch (SocketException e) when (token.IsCancellationRequested &&
+                                            e.SocketErrorCode == SocketError.OperationAborted)
+            {
+                // Windows can report WSA_OPERATION_ABORTED when stopping a pending accept.
+                throw new OperationCanceledException("Listener stopped.", e, token);
+            }
+        }
+
+        private async Task ServeAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                using var client = await AcceptAsync(token);
+                _current = client;
+                Interlocked.Increment(ref _connections);
+                using var server = new TcpClient();
+                await server.ConnectAsync(IPAddress.Loopback, 9490, token);
+                using var connection = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var inbound = client.GetStream();
+                var outbound = server.GetStream();
+                var requests = inbound.CopyToAsync(outbound, connection.Token);
+                var responses = ForwardRepliesAsync(outbound, inbound, connection.Token);
+                await Task.WhenAny(requests, responses);
+                connection.Cancel();
+                await Task.WhenAll(requests, responses).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        private async Task ForwardRepliesAsync(NetworkStream from, NetworkStream to, CancellationToken token)
+        {
+            var buffer = new byte[8192];
+            int count;
+            while ((count = await from.ReadAsync(buffer, token)) > 0)
+            {
+                if (_arrived?.TrySetResult() == true)
+                {
+                    await _resume.Task.WaitAsync(token);
+                }
+                await to.WriteAsync(buffer.AsMemory(0, count), token);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            try
+            {
+                await _serving.WaitAsync(Limit);
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+            {
+                // The listener was waiting for the next connection.
+            }
+            finally
+            {
+                _listener.Stop();
+                _stop.Dispose();
+                File.Delete(Config);
+            }
+        }
+    }
+}

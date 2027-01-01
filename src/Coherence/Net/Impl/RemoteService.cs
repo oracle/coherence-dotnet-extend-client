@@ -464,10 +464,7 @@ namespace Tangosol.Net.Impl
         /// </param>
         public virtual void OnConnectionClosed(object sender, ConnectionEventArgs evt)
         {
-            Channel = null;
-
-            DispatchMemberEvent(MemberEventType.Leaving);
-            DispatchMemberEvent(MemberEventType.Left);
+            HandleDisconnect(evt.Connection);
         }
 
         /// <summary>
@@ -488,7 +485,20 @@ namespace Tangosol.Net.Impl
         /// </param>
         public virtual void OnConnectionError(object sender, ConnectionEventArgs evt)
         {
-            Channel = null;
+            HandleDisconnect(evt.Connection);
+        }
+
+        private void HandleDisconnect(IConnection connection)
+        {
+            // Connection events are queued. EnsureChannel may already have
+            // installed a new connection by the time this event is delivered.
+            using (BlockingLock l = BlockingLock.Lock(this))
+            {
+                if (ReferenceEquals(Channel?.Connection, connection))
+                {
+                    Channel = null;
+                }
+            }
 
             DispatchMemberEvent(MemberEventType.Leaving);
             DispatchMemberEvent(MemberEventType.Left);
