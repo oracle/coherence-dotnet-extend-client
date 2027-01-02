@@ -4,6 +4,8 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using System.Collections;
+
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Topics;
 using Tangosol.Net.Messaging.Impl;
@@ -62,6 +64,8 @@ internal static class ExtendTopicChecks
         ControlChecks();
         PublishChecks();
         SubscriberChecks();
+        FullSubscriberChecks();
+        CursorFailureChecks();
         SubscriberDisconnectChecks();
         Console.WriteLine("Verified Extend topic generations, PageElement framing, protocol rejection, dispatch, lifecycle, full results and subscriber controls.");
     }
@@ -262,17 +266,17 @@ internal static class ExtendTopicChecks
             Check(reader.ReadString(1) == "orders" && reader.ReadBoolean(12) && reader.ReadString(13) == null &&
                 reader.ReadInt32Array(14).SequenceEqual([1, 3]), "Anonymous subscription channel selection changed");
         });
-        Wait(h.Controls.EnsureSubscriberAsync(null, [1, 3], default));
+        Wait(h.Controls.EnsureSubscriberAsync(null, [1, 3], TopicSubscriberMode.Simple, default));
         h.Expect(h.Service, 12, Reply("reader", 0), fields: reader =>
         {
             Check(reader.ReadString(13) == "reader" && reader.ReadInt32Array(14) == null,
                 "Named automatic subscription must omit channel selection");
         });
-        Wait(h.Controls.EnsureSubscriberAsync("reader", [], default));
+        Wait(h.Controls.EnsureSubscriberAsync("reader", [], TopicSubscriberMode.Simple, default));
         h.Expect(h.Service, 12, Reply("reader", 0));
-        Throws<InvalidDataException>(() => Wait(h.Controls.EnsureSubscriberAsync(null, [], default)));
+        Throws<InvalidDataException>(() => Wait(h.Controls.EnsureSubscriberAsync(null, [], TopicSubscriberMode.Simple, default)));
         h.Expect(h.Service, 12, Reply("reader", 22));
-        Throws<InvalidDataException>(() => Wait(h.Controls.EnsureSubscriberAsync("reader", [1], default)));
+        Throws<InvalidDataException>(() => Wait(h.Controls.EnsureSubscriberAsync("reader", [1], TopicSubscriberMode.Simple, default)));
 
         var subscriber = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
         h.Expect(h.Topic, 13, new[] { 0, 1 });
@@ -310,6 +314,132 @@ internal static class ExtendTopicChecks
             h.Peer.Posts == 3, "An empty connector assignment revoked an anonymous receipt");
         h.Expect(h.Topic, 13, new[] { 0 });
         Throws<InvalidDataException>(() => Wait(anonymous.GetOwnedChannelsAsync(default)));
+    }
+
+    private static void FullSubscriberChecks()
+    {
+        var h = new Harness();
+        object[] info = ["channel:42#NamedTopicProtocol", new TopicWire.Subscriber(42), new TopicWire.Group("reader", 0)];
+        h.Expect(h.Service, 9, info, fields: r =>
+        {
+            Check(r.ReadString(1) == "orders" && r.ReadBoolean(12) && r.ReadString(13) == "reader" &&
+                r.ReadInt32Array(14).SequenceEqual([1]), "Full subscriber configuration changed");
+        });
+        Wait(h.Controls.EnsureSubscriberAsync("reader", [1], TopicSubscriberMode.Full, default));
+
+        var position = new TopicPosition(7, 3);
+        var boundary = new TopicPosition(7, -1);
+        object[] heads = [boundary, boundary];
+        var simple = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
+        Check(!simple.SupportsSeek, "Protocol v1 alone cannot grant seek");
+        Throws<NotSupportedException>(() => Wait(simple.SeekAsync(1, position, default)));
+        Throws<NotSupportedException>(() => Wait(simple.ReceiveFromChannelAsync(1, 1, default)));
+
+        var sub = new ExtendTopic.Subscriber(h.Topic, h.Receiver, TopicSubscriberMode.Full);
+        h.Expect(h.Topic, 10, new object[] { 23L, 42L, heads }, () =>
+            h.Expect(h.Topic, 11, true, fields: r => Check(r.ReadInt64(11) == 23L, "Wrong subscription ID")));
+        Wait(sub.InitializeAsync(false, default));
+        Check(sub.SupportsSeek, "Initialized full subscriber cannot seek");
+        h.Expect(h.Topic, 13, new[] { 1 });
+        Wait(sub.GetOwnedChannelsAsync(default));
+
+        h.Expect(h.Topic, 24, null, fields: r => Check(!r.ReadBoolean(10), "Heartbeat is unacknowledged"));
+        Wait(sub.HeartbeatAsync(default));
+        h.Expect(h.Topic, 20, new Hashtable { [1] = position, [0] = new TopicPosition(-1, int.MaxValue) });
+        Check(sub.GetLastCommittedAsync(default).GetAwaiter().GetResult().Single().Value == position,
+            "Committed positions included a sentinel");
+        h.Expect(h.Topic, 22, new Hashtable());
+        Check(sub.GetHeadsAsync([], default).GetAwaiter().GetResult().Count == 0, "Unexpected empty topic heads");
+        h.Expect(h.Topic, 22, new Hashtable { [1] = position }, () =>
+            h.Expect(h.Topic, 21, new Hashtable { [1] = boundary }, fields: r =>
+                Check(r.ReadInt32Array(10).SequenceEqual([1]), "Requested a head on an empty channel")));
+        Check(sub.GetHeadsAsync([0, 1], default).GetAwaiter().GetResult()[1] == boundary, "Missing head boundary");
+        h.Expect(h.Topic, 22, new Hashtable { [1] = boundary });
+        Throws<InvalidDataException>(() => Wait(sub.GetTailsAsync(default)));
+        h.Expect(h.Topic, 20, null);
+        Throws<InvalidDataException>(() => Wait(sub.GetLastCommittedAsync(default)));
+
+        var binary = new Binary([18, 0x41, 3, 21, 0x42, 42, 4, 1, 7, 3, 9]);
+        h.Expect(h.Topic, 16, new TopicWire.PageElement(binary), fields: r =>
+            Check(r.ReadInt32(10) == 1 && position.Equals(r.ReadObject(11)), "Wrong peek target"));
+        Check(sub.PeekAsync(1, position, default).GetAwaiter().GetResult() is { Value: 42L, Receipt: null },
+            "Peek was delivered with a commit receipt");
+        h.Expect(h.Topic, 16, new TopicWire.PageElement(binary));
+        Throws<InvalidDataException>(() => Wait(sub.PeekAsync(0, position, default)));
+        h.Expect(h.Topic, 14, new TopicWire.Received([binary], "Success"), fields: r =>
+            Check(r.ReadInt32(10) == 1 && r.ReadInt32(11) == 2, "Wrong receive channel or limit"));
+        Check(sub.ReceiveFromChannelAsync(1, 2, default).GetAwaiter().GetResult().Single()
+            is { Value: 42L, Receipt: not null }, "Channel receive did not deliver a receipt");
+        h.Expect(h.Topic, 14, new TopicWire.Received([binary], "Exhausted"));
+        Check(sub.ReceiveFromChannelAsync(1, 2, default).GetAwaiter().GetResult().Single()
+            is { Value: 42L, Receipt: not null }, "Dropped the last delivery from a sealed page");
+        h.Expect(h.Topic, 23, new Hashtable { [1] = new TopicWire.SeekResult(position, boundary) }, fields: r =>
+            Check(boundary.Equals(r.ReadDictionary(11, null)[1]), "Wrong seek target"));
+        Check(sub.SeekAsync(1, boundary, default).GetAwaiter().GetResult() == boundary, "Head seek changed");
+
+        int posts = h.Peer.Posts;
+        Event(h.Receiver, [10, 0x41, 8, 0x40]);
+        h.Receiver.Assign([1]);
+        Throws<InvalidOperationException>(() => Wait(sub.SeekAsync(1, position, default)));
+        Throws<InvalidOperationException>(() => Wait(sub.ReceiveFromChannelAsync(1, 1, default)));
+        Check(h.Peer.Posts == posts, "A replacement owner reused the previous allocation");
+
+        h = new Harness();
+        sub = new ExtendTopic.Subscriber(h.Topic, h.Receiver, TopicSubscriberMode.Full);
+        h.Expect(h.Topic, 10, new object[] { 0L, 0L, heads });
+        Throws<InvalidDataException>(() => Wait(sub.InitializeAsync(false, default)));
+        Check(!sub.SupportsSeek, "A zero named subscription ID permitted seek");
+    }
+
+    private static void CursorFailureChecks()
+    {
+        var position = new TopicPosition(7, 3);
+        var result = new TopicWire.SeekResult(new TopicPosition(7, 4), position);
+        foreach (bool seek in new[] { false, true })
+        foreach (string fault in new[] { "canceled", "lost", "missing", "malformed" })
+        {
+            var h = new Harness([1]);
+            var sub = new ExtendTopic.Subscriber(h.Topic, h.Receiver, TopicSubscriberMode.Full);
+            h.Expect(h.Topic, 10, new object[] { 0L, 0L, new object[] { position, position } });
+            Wait(sub.InitializeAsync(true, default));
+            h.Expect(h.Topic, 13, Array.Empty<int>());
+            Wait(sub.GetOwnedChannelsAsync(default));
+            using var cancellation = new CancellationTokenSource();
+            Task Dispatch(CancellationToken token) => seek
+                ? sub.SeekAsync(1, position, token)
+                : sub.ReceiveFromChannelAsync(1, 2, token);
+            Throws<OperationCanceledException>(() => Wait(Dispatch(new CancellationToken(true))));
+            Check(h.Peer.Posts == 2 && sub.SupportsSeek, "Anonymous initialization or pre-cancel moved the cursor");
+
+            if (fault == "canceled")
+            {
+                h.Peer.OnPost = _ => cancellation.Cancel();
+            }
+            else
+            {
+                object? response = fault switch
+                {
+                    "missing" => null,
+                    "malformed" when seek => new Hashtable { [0] = result },
+                    "malformed" => new TopicWire.Received([], "UnknownSubscriber"),
+                    _ when seek => new Hashtable { [1] = result },
+                    _ => new TopicWire.Received([], "Exhausted")
+                };
+                h.Expect(h.Topic, seek ? 23 : 14, response, () =>
+                {
+                    if (fault == "lost")
+                    {
+                        Event(h.Receiver, [10, 0x41, 8, 0x40]);
+                        h.Receiver.Assign([1]);
+                    }
+                });
+            }
+            if (seek) Throws<UncertainTopicOperationException>(() => Wait(Dispatch(cancellation.Token)));
+            else if (fault == "canceled") Throws<OperationCanceledException>(() => Wait(Dispatch(cancellation.Token)));
+            else Throws<InvalidDataException>(() => Wait(Dispatch(cancellation.Token)));
+            Check(h.Peer.Posts == 3 && !h.Topic.IsOpen && !sub.SupportsSeek && !sub.IsDisconnected,
+                "A failed cursor operation was replayed or left a reusable reader");
+        }
     }
 
     private static void SubscriberDisconnectChecks()

@@ -15,6 +15,12 @@ public sealed record TopicPosition
     internal int Offset { get; }
 }
 
+/// <summary>A value observed without taking delivery. A peek cannot be committed.</summary>
+/// <param name="Value">The value read without advancing the cursor.</param>
+/// <param name="Channel">The zero-based channel containing the value.</param>
+/// <param name="Position">The element position inspected on the channel.</param>
+public sealed record TopicPeekResult<T>(T Value, int Channel, TopicPosition Position);
+
 /// <summary>The result of offering one value to a channel.</summary>
 public enum TopicPublishStatus
 {

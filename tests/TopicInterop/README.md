@@ -60,6 +60,33 @@ Omit `Group` to start a private anonymous subscription. It has no durable restar
 
 `GetOwnedChannelsAsync` gives a snapshot. An anonymous reader uses its selected channels or the channel count at open when the connector returns an empty assignment. Named groups can reassign channels. `element.IsCommittedAsync()` checks progress on the original subscriber. It cannot give a stale element the right to commit.
 
+## Full subscriber controls
+
+`CreateSubscriberAsync("analytics")` keeps the default simple reader. Select the full protocol explicitly when the application needs to poll a channel directly, inspect progress or move the cursor.
+
+```csharp
+await using var full = await topic.CreateSubscriberAsync(new TopicSubscriberOptions
+{
+    Group = "auditor",
+    Mode = TopicSubscriberMode.Full,
+    Channels = [0]
+});
+
+await full.HeartbeatAsync();
+var progress = await full.GetLastCommittedAsync();
+if (progress.TryGetValue(0, out var committed) && await full.CanSeekAsync(0))
+{
+    var actual = await full.SeekAsync(0, committed);
+    var batch = await full.ReceiveFromChannelAsync(0, limit: 8);
+}
+```
+
+* `GetHeadsAsync` returns the boundaries before the first retained page on each populated channel. Use those boundaries for seek. `GetTailsAsync` returns the last published positions. `GetLastCommittedAsync` reports committed group progress. Each snapshot is limited to the current assignment and can omit channels without a position.
+* `PeekAsync(channel, position)` inspects an available value at an element position without advancing the cursor. A peek has no commit method. Retention can change while peeking. The server may reject a position whose value has expired.
+* `ReceiveFromChannelAsync` checks ownership. `ReceiveAsync` on a full reader rotates through assigned channels and returns the first nonempty batch. An empty poll is a possible result even after seek.
+* `CanSeekAsync` checks the active full reader and current ownership. A named subscriber has to initialize and confirm a durable subscription. An anonymous reader initializes without a durable ID. A change of assignment can still prevent a subsequent operation. A replacement reader checks its own binding.
+* `SeekAsync` returns the server's actual position. Delivery resumes **after** that position. Rewinding can move durable group progress backwards and cannot restore data the server has discarded. Coordinate with other group members. Existing receipts on the affected channel lose their commit rights. After a seek the client checks server progress. Some releases can acknowledge a rewind but skip a previously committed value. If progress remains ahead of the acknowledged position or verification fails, the reader raises `UncertainTopicOperationException` and stops further reads and commits. Reopen the reader and reconcile group progress explicitly. The client never resends a seek.
+
 ## Lifetime and recovery
 
 * The shared handle belongs to a session and name. Its type cannot change while it is active. Disposing it closes its local children and preserves the remote topic and durable groups.
@@ -81,10 +108,10 @@ Omit `Group` to start a private anonymous subscription. It has no durable restar
 * The [loopback fault fixture](TopicFaultLink.cs) withholds replies to a publication until an independent session observes the new backlog. It drops the connections and verifies the uncertain outcome, explicit reacquisition and an opt-in reader's automatic resume from its selected channel without replay. A peer then destroys the topic. The test checks that stale deliveries and handles cannot affect the replacement.
 * Local checks cover shared handle lifetime, cancellation before and after dispatch, and Extend wire and ownership events. The gRPC stream checks run in [GrpcInterop](../GrpcInterop/GrpcTopicChecks.cs).
 
-The qualified profile on each positive line uses POF and simple named and anonymous subscribers with explicit commits. Full subscriber controls and seek remain outside this API. The fixture uses plaintext loopback. Cache TLS coverage is separate.
+The positive profiles use POF, simple and full readers, named and anonymous subscriptions and explicit commits. The fixture uses plaintext loopback. Cache TLS coverage is separate.
 
 ## Seek qualification
 
 Separate wire probes on Extend and gRPC found a server-dependent difference with simple readers. Publish several values on one channel, consume at least two, commit the first and seek back to its position. CE 26.10 acknowledged the seek, but subsequent reads stalled with messages outstanding. A 27.01 development snapshot delivered the second value again without another publication. Both negotiated version 1.
 
-Before exposing seek, verify replay after both partial consumption and a fully drained channel. A seek to the actual tail should remain empty until a new publication. The client also needs to invalidate pre-seek receipts and establish support for the connected deployment. A protocol version or a successful seek reply alone cannot establish this behavior.
+Full readers poll each channel directly. The shared suite verifies replay after partial reads and after draining a channel, with no intervening publication. It also verifies that a tail seek waits for new data, a stale receipt cannot commit, a different channel retains its receipt, and Java sees the final durable progress. Simple readers report no seek support on every line.

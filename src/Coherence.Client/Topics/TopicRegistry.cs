@@ -152,7 +152,7 @@ internal sealed class TopicRegistry(ISessionTransport session) : TopicResource()
         new(Task.WhenAll(_topics.Values.Select(t => t.DisposeAsync().AsTask())));
 }
 
-internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicTransport remote, Action<TopicResource> remove)
+internal sealed partial class NamedTopic<T>(TopicRegistry registry, string name, ITopicTransport remote, Action<TopicResource> remove)
     : TopicResource(registry), INamedTopic<T>
 {
     private readonly ConcurrentDictionary<TopicResource, byte> _children = new();
@@ -240,7 +240,7 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
     public Task<ITopicSubscriber<T>> CreateSubscriberAsync(string group, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(group);
-        return OpenSubscriberAsync(group, [], cancellationToken);
+        return OpenSubscriberAsync(group, [], TopicSubscriberMode.Simple, cancellationToken);
     }
 
     public Task<ITopicSubscriber<T>> CreateSubscriberAsync(TopicSubscriberOptions options,
@@ -249,6 +249,7 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
         ArgumentNullException.ThrowIfNull(options);
         if (options.Group != null) ArgumentException.ThrowIfNullOrWhiteSpace(options.Group);
         cancellationToken.ThrowIfCancellationRequested();
+        if (!Enum.IsDefined(options.Mode)) throw new ArgumentOutOfRangeException(nameof(options));
         var channels = options.Channels?.ToArray() ?? [];
         if (options.Channels != null && channels.Length == 0)
         {
@@ -263,10 +264,10 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
                 throw new ArgumentException("Each channel must be distinct.", nameof(options));
             }
         }
-        return OpenSubscriberAsync(options.Group, channels, cancellationToken);
+        return OpenSubscriberAsync(options.Group, channels, options.Mode, cancellationToken);
     }
 
-    private Task<ITopicSubscriber<T>> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
+    private Task<ITopicSubscriber<T>> OpenSubscriberAsync(string? group, int[] channels, TopicSubscriberMode mode, CancellationToken token)
     {
         return RunAsync<ITopicSubscriber<T>>(async ct =>
         {
@@ -275,8 +276,8 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
                 var count = await remote.GetChannelCountAsync(ct).ConfigureAwait(false);
                 ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(channels[^1], count, nameof(channels));
             }
-            var subscriber = new Subscriber(this, group, channels,
-                await CheckOpenAsync(remote.OpenSubscriberAsync(group, channels, ct), ct).ConfigureAwait(false), Release);
+            var subscriber = new Subscriber(this, group, channels, mode,
+                await CheckOpenAsync(remote.OpenSubscriberAsync(group, channels, mode, ct), ct).ConfigureAwait(false), Release);
             _children.TryAdd(subscriber, 0);
             return subscriber;
         }, token);
@@ -326,81 +327,6 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
             ArgumentNullException.ThrowIfNull(value);
             ArgumentOutOfRangeException.ThrowIfNegative(channel);
             return RunAsync(ct => transport.PublishAsync(channel, value, ct), cancellationToken);
-        }
-    }
-
-    private sealed class Subscriber(NamedTopic<T> owner, string? group, int[] channels,
-        ISubscriberTransport transport, Action<TopicResource> release)
-        : Child(owner, transport, release), ITopicSubscriber<T>, ISubscriberConnection
-    {
-        private bool _invalidCursor;
-        public string? Group => group;
-        public bool IsDisconnected => !_invalidCursor && transport.IsDisconnected;
-
-        private bool Allows(int channel) =>
-            channel >= 0 && (channels.Length == 0 || Array.BinarySearch(channels, channel) >= 0);
-
-        public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken cancellationToken = default) =>
-            RunAsync<IReadOnlyList<int>>(async ct =>
-            {
-                var owned = await transport.GetOwnedChannelsAsync(ct).ConfigureAwait(false);
-                if (owned.Any(channel => !Allows(channel)) || owned.Distinct().Count() != owned.Count)
-                {
-                    throw new InvalidDataException("Invalid subscriber channel assignment.");
-                }
-                return owned;
-            }, cancellationToken);
-
-        // A reply can advance the remote cursor even when local value conversion fails.
-        // Don't let a later commit skip an element the caller could not process.
-        private void CheckCursor()
-        {
-            if (_invalidCursor)
-            {
-                throw new InvalidOperationException("A delivery could not be read. Dispose and reopen the subscriber.");
-            }
-        }
-
-        private Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token) =>
-            RunAsync(ct =>
-            {
-                CheckCursor();
-                return transport.CommitAsync(delivery, ct);
-            }, token);
-
-        public Task<IReadOnlyList<TopicElement<T>>> ReceiveAsync(int limit = 1, CancellationToken cancellationToken = default)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 65_536);
-            return RunAsync<IReadOnlyList<TopicElement<T>>>(async ct =>
-            {
-                CheckCursor();
-                var rows = await transport.ReceiveAsync(limit, ct).ConfigureAwait(false);
-                if (rows.Count > limit)
-                {
-                    _invalidCursor = true;
-                    throw new InvalidDataException("The server exceeded the requested delivery count.");
-                }
-                var result = new TopicElement<T>[rows.Count];
-                for (int i = 0; i < rows.Count; ++i)
-                {
-                    var row = rows[i];
-                    if (!Allows(row.Channel))
-                    {
-                        _invalidCursor = true;
-                        throw new InvalidDataException("The server delivered an unrequested channel.");
-                    }
-                    if (row.Value is not T value)
-                    {
-                        _invalidCursor = true;
-                        throw new InvalidCastException($"The delivered value is not a non-null {typeof(T)}.");
-                    }
-                    result[i] = new TopicElement<T>(value, row.Channel, row.Position,
-                        token => CommitAsync(row, token),
-                        token => RunAsync(t => transport.IsCommittedAsync(row, t), token));
-                }
-                return result;
-            }, cancellationToken);
         }
     }
 }

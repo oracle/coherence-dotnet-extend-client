@@ -58,10 +58,17 @@ internal sealed class TopicControls(string name, IChannel service, IChannel topi
             }, token);
     }
 
-    internal Task<string> EnsureSubscriberAsync(string? group, int[] channels, CancellationToken token)
+    internal Task<string> EnsureSubscriberAsync(string? group, int[] channels, TopicSubscriberMode mode,
+        CancellationToken token)
     {
         CheckOpen();
-        return TopicRequest.SendAsync(service, TopicRequest.EnsureSimpleSubscriber, w =>
+        int request = mode switch
+        {
+            TopicSubscriberMode.Simple => TopicRequest.EnsureSimpleSubscriber,
+            TopicSubscriberMode.Full => TopicRequest.EnsureSubscriber,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+        return TopicRequest.SendAsync(service, request, w =>
         {
             w.WriteString(1, name);
             w.WriteBoolean(12, true); // CompleteOnEmpty

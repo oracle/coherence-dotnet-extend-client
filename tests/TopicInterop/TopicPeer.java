@@ -24,6 +24,7 @@ public final class TopicPeer {
             NamedTopic<Long> input = factory.ensureTopic("from-java");
             NamedTopic<Long> output = factory.ensureTopic("from-dotnet");
             NamedTopic<Long> handoff = factory.ensureTopic("handoff");
+            NamedTopic<Long> full = factory.ensureTopic("full");
             input.ensureSubscriberGroup("dotnet");
             output.ensureSubscriberGroup("java");
             try (Publisher<Long> publisher = input.createPublisher(Publisher.OrderBy.id(1))) {
@@ -61,6 +62,9 @@ public final class TopicPeer {
             }
             if (!handoff.getSubscriberGroups().contains("owners") || handoff.getRemainingMessages("owners") != 0) {
                 throw new AssertionError("Missing group or outstanding delivery after ownership transfer");
+            }
+            if (!full.getSubscriberGroups().contains("control") || full.getRemainingMessages("control") != 0) {
+                throw new AssertionError("Full subscriber failed to commit its final deliveries");
             }
             System.out.println("Java verified ordered values and group commits after client close.");
         } finally {

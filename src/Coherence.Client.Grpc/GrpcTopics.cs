@@ -45,7 +45,7 @@ internal sealed partial class GrpcSession
 
 // A resource's ID and deliveries never migrate to a replacement connection.
 // Closing a stream releases local access without destroying a topic or a group.
-internal sealed class GrpcTopic(string name, GrpcConnection owner,
+internal sealed partial class GrpcTopic(string name, GrpcConnection owner,
     Func<CancellationToken, Task<GrpcConnection>> connect, CacheCodec codec) : ITopicTransport
 {
     public bool IsActive => owner.IsOpen && !owner.TopicRetired;
@@ -146,7 +146,8 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
         }
     }
 
-    public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
+    public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels,
+        TopicSubscriberMode mode, CancellationToken token)
     {
         CheckActive();
         // Java assigns anonymous subscribers locally. Its connector has no
@@ -159,15 +160,28 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
         try
         {
             CheckActive();
-            var request = new Wire.EnsureSimpleSubscriberRequest
+            bool full = mode == TopicSubscriberMode.Full;
+            IMessage request;
+            if (full)
             {
-                Topic = name, Channels = { channels }, CompleteOnEmpty = true
-            };
-            if (group != null)
-            {
-                request.SubscriberGroup = group;
+                var ensure = new Wire.EnsureSubscriberRequest
+                {
+                    Topic = name, Channels = { channels }, CompleteOnEmpty = true
+                };
+                if (group != null) ensure.SubscriberGroup = group;
+                request = ensure;
             }
-            var info = await stream.TopicRequestAsync(Request.EnsureSimpleSubscriber, request,
+            else
+            {
+                var ensure = new Wire.EnsureSimpleSubscriberRequest
+                {
+                    Topic = name, Channels = { channels }, CompleteOnEmpty = true
+                };
+                if (group != null) ensure.SubscriberGroup = group;
+                request = ensure;
+            }
+            var type = full ? Request.EnsureSubscriber : Request.EnsureSimpleSubscriber;
+            var info = await stream.TopicRequestAsync(type, request,
                 response => response.Unpack<Wire.EnsureSubscriberResponse>(), token).ConfigureAwait(false);
             // Java identifies an anonymous pseudo-group by its non-zero member timestamp.
             bool matches = group == null
@@ -177,8 +191,10 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
             {
                 throw new InvalidDataException("Invalid topic subscriber response.");
             }
+            var subscriber = new Subscriber(owner, stream, codec, selection, group == null, full);
+            if (full) await subscriber.InitializeAsync(token).ConfigureAwait(false);
             CheckActive();
-            return new Subscriber(owner, stream, codec, selection, group == null);
+            return subscriber;
         }
         catch
         {
@@ -246,13 +262,14 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
         public ValueTask DisposeAsync() => stream.DisposeAsync();
     }
 
-    private sealed class Subscriber(GrpcConnection binding, GrpcConnection stream, CacheCodec codec,
-        int[] selection, bool anonymous)
+    private sealed partial class Subscriber(GrpcConnection binding, GrpcConnection stream, CacheCodec codec,
+        int[] selection, bool anonymous, bool full)
         : ISubscriberTransport
     {
         // The topic and its child have independent streams. Either can observe
         // a lost connection first. A previously retired child stays retired.
         private volatile bool _lostBinding;
+        private TopicAssignment? _ownership;
         private bool BindingLost => binding.IsDisconnected && stream.IsOpen && !stream.TopicRetired;
         public bool IsDisconnected => stream.IsDisconnected || _lostBinding || BindingLost;
 
@@ -276,13 +293,14 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
                     throw new InvalidDataException("Invalid subscriber channel allocation.");
                 }
             }
-            stream.RecordTopicOwnership(query, channels);
+            _ownership = stream.RecordTopicOwnership(query, channels);
             return channels;
         }
 
         public async Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (full) throw new NotSupportedException("Use a channel read on a full subscriber.");
             var request = new Wire.SimpleReceiveRequest { MaxMessages = limit };
             var call = new GrpcConnection.TopicCall();
             try
@@ -318,15 +336,15 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
             }
         }
 
-        private static Wire.ChannelAndPosition Address(TopicDelivery delivery) => new()
+        private static Wire.ChannelAndPosition Address(TopicDelivery delivery) =>
+            Address(delivery.Channel, delivery.Position);
+
+        private static Wire.ChannelAndPosition Address(int channel, TopicPosition position) => new()
         {
-            Channel = delivery.Channel,
+            Channel = channel,
             Position = new Wire.TopicPosition
             {
-                Position = Any.Pack(new Wire.PagedPosition
-                {
-                    Page = delivery.Position.Page, Offset = delivery.Position.Offset
-                })
+                Position = Any.Pack(new Wire.PagedPosition { Page = position.Page, Offset = position.Offset })
             }
         };
 

@@ -48,9 +48,21 @@ public interface INamedTopic<T> : IAsyncDisposable
         throw new NotSupportedException("This topic does not support subscriber options.");
 }
 
+/// <summary>Select the server-managed reader or a client-directed channel reader.</summary>
+public enum TopicSubscriberMode
+{
+    /// <summary>Let the proxy schedule delivery across channels.</summary>
+    Simple,
+    /// <summary>Initialize the full subscriber protocol and allow channel-specific reads.</summary>
+    Full
+}
+
 /// <summary>Subscriber identity and requested channels. The client snapshots the settings when opening the subscriber.</summary>
 public sealed class TopicSubscriberOptions
 {
+    /// <summary>The reader protocol. Existing applications use the simple protocol by default.</summary>
+    public TopicSubscriberMode Mode { get; init; }
+
     /// <summary>A durable group name, or null for a private subscription that ends when closed.</summary>
     public string? Group { get; init; }
 
@@ -72,11 +84,51 @@ public interface ITopicSubscriber<T> : IAsyncDisposable
     /// <summary>The durable subscriber group, or null for an anonymous reader.</summary>
     string? Group { get; }
 
+    /// <summary>The subscriber protocol selected at open.</summary>
+    TopicSubscriberMode Mode => TopicSubscriberMode.Simple;
+
+    /// <summary>Read the seek boundaries before the first retained pages on the currently owned channels.</summary>
+    Task<IReadOnlyDictionary<int, TopicPosition>> GetHeadsAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <summary>Read the last published positions for the currently owned channels.</summary>
+    Task<IReadOnlyDictionary<int, TopicPosition>> GetTailsAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <summary>Read committed positions for the currently owned channels. Channels without a position are omitted.</summary>
+    Task<IReadOnlyDictionary<int, TopicPosition>> GetLastCommittedAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <summary>Send a synchronous server heartbeat and await its acknowledgement.</summary>
+    Task HeartbeatAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    /// <summary>Inspect a position on an owned channel without advancing or committing the cursor.</summary>
+    Task<TopicPeekResult<T>?> PeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <summary>Check whether the current reader can seek on this channel. Ownership can change after the check.</summary>
+    Task<bool> CanSeekAsync(int channel, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>Move the full subscriber to the element after the given position and return the server's seek position.</summary>
+    /// <remarks>
+    /// Check CanSeekAsync for this reader and channel. A successful seek invalidates earlier deliveries on
+    /// this channel. Seeking backwards can roll back group progress but cannot restore discarded data.
+    /// A failed verification of committed progress requires reopening the reader.
+    /// </remarks>
+    /// <exception cref="UncertainTopicOperationException">The server may have moved the cursor. Reopen and reconcile progress.</exception>
+    Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <summary>Receive up to the specified limit from one owned channel using the full protocol.</summary>
+    Task<IReadOnlyList<TopicElement<T>>> ReceiveFromChannelAsync(int channel, int limit = 1,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
     /// <summary>Get the current channel allocation. Ownership can change before the next operation.</summary>
     Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This subscriber cannot query its channel allocation.");
 
     /// <summary>Receive up to the requested number of elements, or an empty list when none are available.</summary>
+    /// <remarks>A full subscriber rotates across owned channels and returns the first nonempty batch.</remarks>
     /// <param name="limit">Maximum number of elements, from 1 to 65,536.</param>
     /// <param name="cancellationToken">Cancellation for this read only.</param>
     Task<IReadOnlyList<TopicElement<T>>> ReceiveAsync(int limit = 1, CancellationToken cancellationToken = default);

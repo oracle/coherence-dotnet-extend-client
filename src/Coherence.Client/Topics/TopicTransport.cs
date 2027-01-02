@@ -22,7 +22,7 @@ internal interface ITopicTransport : IAsyncDisposable
     Task<long> GetRemainingMessagesAsync(string group, CancellationToken token);
     Task DestroyAsync(CancellationToken token);
     Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token);
-    Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token);
+    Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, TopicSubscriberMode mode, CancellationToken token);
 }
 
 internal interface IPublisherTransport : IAsyncDisposable
@@ -40,6 +40,22 @@ internal interface ISubscriberTransport : IAsyncDisposable, ISubscriberConnectio
 {
     Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token);
     Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token);
+    Task<IReadOnlyList<TopicDelivery>> ReceiveFromChannelAsync(int channel, int limit, CancellationToken token) =>
+        throw new NotSupportedException();
+    Task<IReadOnlyDictionary<int, TopicPosition>> GetHeadsAsync(int[] channels, CancellationToken token) =>
+        throw new NotSupportedException();
+    Task<IReadOnlyDictionary<int, TopicPosition>> GetTailsAsync(CancellationToken token) =>
+        throw new NotSupportedException();
+    Task<IReadOnlyDictionary<int, TopicPosition>> GetLastCommittedAsync(CancellationToken token) =>
+        throw new NotSupportedException();
+    Task HeartbeatAsync(CancellationToken token) => throw new NotSupportedException();
+    Task<TopicDelivery?> PeekAsync(int channel, TopicPosition position, CancellationToken token) =>
+        throw new NotSupportedException();
+    // Bind to the initialized reader. Simple protocol negotiation alone
+    // cannot certify that queued messages become readable after a seek.
+    bool SupportsSeek => false;
+    Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token) =>
+        throw new NotSupportedException();
     Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token);
     Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token);
 }

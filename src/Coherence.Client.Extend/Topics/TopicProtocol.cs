@@ -50,6 +50,7 @@ internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Reque
     internal const int EnsureTopic = 5;
     internal const int GetSubscriberGroups = 6;
     internal const int EnsurePublisher = 8;
+    internal const int EnsureSubscriber = 9;
     internal const int EnsureSimpleSubscriber = 12;
 
     // NamedTopic v1
@@ -57,9 +58,18 @@ internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Reque
     internal const int EnsureSubscriberGroup = 2;
     internal const int DestroySubscriberGroup = 3;
     internal const int Publish = 7;
+    internal const int InitializeSubscription = 10;
+    internal const int EnsureSubscription = 11;
     internal const int GetOwnedChannels = 13;
+    internal const int Receive = 14;
+    internal const int Peek = 16;
     internal const int Commit = 17;
     internal const int IsCommitted = 19;
+    internal const int GetLastCommitted = 20;
+    internal const int GetHeads = 21;
+    internal const int GetTails = 22;
+    internal const int Seek = 23;
+    internal const int Heartbeat = 24;
     internal const int SimpleReceive = 26;
 
     public override int TypeId => type;
@@ -93,17 +103,17 @@ internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Reque
         catch (Exception e) when (request.Status is RequestStatus { DispatchStarted: true } sent)
         {
             // Includes a partial send, lost reply or unusable confirmation.
-            if (mutation != null && !sent.HasFailureResponse)
+            if (type is SimpleReceive or Receive or Seek && channel.Receiver is TopicReceiver receiver)
             {
-                throw new UncertainTopicOperationException(mutation, e);
-            }
-            if (type == SimpleReceive && channel.Receiver is TopicReceiver receiver)
-            {
-                // A receive may have advanced the subscriber's cursor even if
-                // its caller never saw the rows. Force an explicit reopen at
+                // A receive or seek can move the cursor before its caller
+                // learns the outcome. Force an explicit reopen at
                 // the durable commit point. Keep the original exception.
                 receiver.Close();
                 await Task.Run(channel.Close, CancellationToken.None).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+            if (mutation != null && !sent.HasFailureResponse)
+            {
+                throw new UncertainTopicOperationException(mutation, e);
             }
             throw;
         }

@@ -23,6 +23,8 @@ internal sealed class TopicWire : SimplePofContext
     internal sealed record Received(ICollection<Binary> Elements, string Status);
     internal sealed record Group(string Name, long Member);
     internal sealed record Subscriber(long Id);
+    internal sealed record SeekResult(TopicPosition? Head, TopicPosition? Position);
+    internal sealed record PageElement(Binary Binary);
     internal sealed record Committed(int Channel, TopicPosition? Position, string Status);
 
     private TopicWire()
@@ -33,7 +35,7 @@ internal sealed class TopicWire : SimplePofContext
 
     public override IPofSerializer GetPofSerializer(int typeId) => typeId switch
     {
-        540 or 541 or 542 or 545 or 546 or 547 or 560 or 582 or 583 or 599 => Controls.Serializer,
+        540 or 541 or 542 or 545 or 546 or 547 or 560 or 582 or 583 or 589 or 593 or 599 => Controls.Serializer,
         _ => base.GetPofSerializer(typeId)
     };
 
@@ -54,6 +56,8 @@ internal sealed class TopicWire : SimplePofContext
                 580 => new TopicPosition(reader.ReadInt64(0), reader.ReadInt32(1)),
                 582 => new Committed(reader.ReadInt32(0), (TopicPosition?)reader.ReadObject(1),
                     (string)reader.ReadObject(2)),
+                589 => new SeekResult((TopicPosition?)reader.ReadObject(0), (TopicPosition?)reader.ReadObject(1)),
+                593 => new PageElement(reader.ReadBinary(0)),
                 599 => new Subscriber(reader.ReadInt64(3)),
                 _ => throw new InvalidDataException($"Unexpected topic type {reader.UserTypeId}.")
             };
