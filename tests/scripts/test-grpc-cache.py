@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 """Run classic Extend, typed Extend and gRPC against one Java cache."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from provider_packages import build_consumers, exercise_consumers
+from provider_packages import build_baseline, build_consumers, exercise_consumers
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/GrpcFixture"
@@ -50,7 +51,7 @@ def prepare(version, out):
     return cp
 
 
-def exercise(cp, out, tls, consumers):
+def exercise(cp, out, tls, consumers, baseline=None):
     client = CLIENT / "bin/Release"
     settings = []
     if tls:
@@ -93,7 +94,7 @@ def exercise(cp, out, tls, consumers):
                 run("dotnet", app, out / "java.pof", result)
                 run("java", "-cp", cp, "sample.Interop", "verify", result)
                 edited = out / f"standalone-{tfm}.pof"
-                exercise_consumers(consumers, tfm, out / "java.pof", edited)
+                exercise_consumers(consumers, tfm, out / "java.pof", edited, baseline)
                 run("java", "-cp", cp, "sample.Interop", "verify", edited)
     except BaseException:
         print(log.read_text(errors="replace"), file=sys.stderr)
@@ -109,12 +110,16 @@ def exercise(cp, out, tls, consumers):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-upgrades", action="store_true", help="also test the pinned preview applications")
+    args = parser.parse_args()
     resolver = ROOT / "tests/scripts/coherence-releases.py"
     releases = json.loads(os.environ.get("COHERENCE_RELEASES") or subprocess.check_output([sys.executable, resolver]))
     # The shared resolver ends with the active YY.MM release and mainline.
     stable, snapshot = (row["version"] for row in releases[-2:])
     with tempfile.TemporaryDirectory() as work:
         consumers = Path(work).resolve() / "consumers"
+        baseline = consumers.with_name("baseline") if args.check_upgrades else None
         for index, version in enumerate((stable, snapshot)):
             print(f"Testing CacheService on Coherence CE {version}", flush=True)
             out = Path(work) / str(index)
@@ -122,8 +127,10 @@ def main():
             cp = prepare(version, out)
             if index == 0:
                 run("dotnet", "build", MIGRATION, "-c", "Release", "-m:1")
-                build_consumers(consumers, out / "Standalone.g.cs")
-            exercise(cp, out, tls=False, consumers=consumers)
+                if baseline:
+                    build_baseline(baseline, out / "Standalone.g.cs")
+                build_consumers(consumers, out / "Standalone.g.cs", baseline=baseline)
+            exercise(cp, out, tls=False, consumers=consumers, baseline=baseline)
             exercise(cp, out, tls=True, consumers=consumers)
 
 

@@ -255,6 +255,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macOS-latest]
     steps:
     - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
     - uses: actions/setup-dotnet@v6
       with:
         dotnet-version: |
@@ -270,7 +272,7 @@ jobs:
       shell: pwsh
       run: |
         if ($IsWindows) {
-          python tests/scripts/test-grpc-cache.py
+          python tests/scripts/test-grpc-cache.py --check-upgrades
         } else {
-          python3 tests/scripts/test-grpc-cache.py
+          python3 tests/scripts/test-grpc-cache.py --check-upgrades
         }
