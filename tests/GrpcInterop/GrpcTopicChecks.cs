@@ -28,6 +28,7 @@ internal static class GrpcTopicChecks
         var token = limit.Token;
         await CheckControlsAsync(token);
         await CheckSubscribersAsync(token);
+        await CheckFullSubscriberAsync(token);
         var publisher = new Peer(token);
         var subscriber = new Peer(token);
         var peers = new Queue<Peer>([publisher, subscriber]);
@@ -73,7 +74,7 @@ internal static class GrpcTopicChecks
         });
         await CheckUncertain(ambiguous, cancelled: false);
 
-        var joining = topic.OpenSubscriberAsync("workers", [], token);
+        var joining = topic.OpenSubscriberAsync("workers", [], TopicSubscriberMode.Simple, token);
         subscriber.Reply(await subscriber.NextAsync(Request.EnsureSimpleSubscriber),
             new Wire.EnsureSubscriberResponse
             {
@@ -191,7 +192,7 @@ internal static class GrpcTopicChecks
         async Task<ISubscriberTransport> Join(Peer peer, string? group, int[] channels, bool wrongGroup = false)
         {
             peers.Enqueue(peer);
-            var opening = topic.OpenSubscriberAsync(group, channels, token);
+            var opening = topic.OpenSubscriberAsync(group, channels, TopicSubscriberMode.Simple, token);
             if (group == null && channels.Length == 0)
             {
                 owner.Reply(await owner.NextAsync(Request.GetChannelCount), new Int32Value { Value = 3 }, proxy: 0);
@@ -211,6 +212,7 @@ internal static class GrpcTopicChecks
 
         var all = new Peer(token);
         await using var anonymous = await Join(all, null, []);
+        Check(!anonymous.SupportsSeek, "Simple protocol negotiation advertised seek.");
         var allocation = anonymous.GetOwnedChannelsAsync(token);
         all.Reply(await all.NextAsync(Request.GetOwnedChannels), new CollectionOfInt32());
         Check(await allocation is [0, 1, 2], "Anonymous subscriber lost its channel range.");
@@ -270,6 +272,128 @@ internal static class GrpcTopicChecks
         await active.DisposeAsync();
         Check(active.IsDisconnected, "Passive topic cleanup erased a binding loss.");
         Console.WriteLine("Verified gRPC group modes, manual channels and disconnect evidence.");
+    }
+
+    private static async Task CheckFullSubscriberAsync(CancellationToken token)
+    {
+        var peers = new Queue<Peer>();
+        var codec = new StandaloneCodec(PofContext.CreateBuilder().Build());
+        await using var topic = new GrpcTopic("orders", await new Peer(token).OpenAsync(token),
+            ct => peers.Dequeue().OpenAsync(ct), codec);
+
+        static Wire.TopicPosition At(long page, int offset) => new()
+        {
+            Position = Any.Pack(new Wire.PagedPosition { Page = page, Offset = offset })
+        };
+
+        var head = At(59, -1);
+        var first = At(59, 0);
+        var empty = At(-1, int.MaxValue);
+        var position = new TopicPosition(59, 0);
+        async Task<ISubscriberTransport> Open(Peer peer, bool anonymous = false, bool accepted = true)
+        {
+            peers.Enqueue(peer);
+            var opening = topic.OpenSubscriberAsync(anonymous ? null : "workers", [1], TopicSubscriberMode.Full, token);
+            var request = new Wire.EnsureSubscriberRequest { Topic = "orders", Channels = { 1 }, CompleteOnEmpty = true };
+            if (!anonymous) request.SubscriberGroup = "workers";
+            peer.Reply(await peer.NextAsync(Request.EnsureSubscriber, request), new Wire.EnsureSubscriberResponse
+            {
+                ProxyId = 7, SubscriberId = new Wire.SubscriberId { Id = 33 },
+                GroupId = new Wire.SubscriberGroupId { Name = anonymous ? "3" : "workers", Id = anonymous ? 3 : 0 }
+            });
+            peer.Reply(await peer.NextAsync(Request.InitializeSubscription, new Wire.InitializeSubscriptionRequest()),
+                new Wire.InitializeSubscriptionResponse
+                {
+                    SubscriptionId = anonymous ? 0 : 777, Timestamp = new Timestamp { Seconds = anonymous ? 0 : 1 },
+                    Heads = { empty, head }
+                });
+            if (!anonymous)
+            {
+                peer.Reply(await peer.NextAsync(Request.EnsureSubscription,
+                    new Wire.EnsureSubscriptionRequest { SubscriptionId = 777 }), new BoolValue { Value = accepted });
+            }
+            return await opening;
+        }
+
+        await Reject<InvalidOperationException>(Open(new Peer(token), accepted: false));
+        var ephemeral = new Peer(token);
+        await using var anonymous = await Open(ephemeral, anonymous: true);
+        var heartbeat = anonymous.HeartbeatAsync(token);
+        ephemeral.Reply(await ephemeral.NextAsync(Request.SubscriberHeartbeat, new BoolValue()), new Empty());
+        await heartbeat;
+
+        var peer = new Peer(token);
+        await using var group = await Open(peer);
+        Check(group.SupportsSeek, "An initialized full subscriber did not advertise seek.");
+        var channels = new CollectionOfInt32 { Values = { 1 } };
+        async Task Preflight()
+        {
+            var probe = group.GetOwnedChannelsAsync(token);
+            peer.Reply(await peer.NextAsync(Request.GetOwnedChannels), channels);
+            Check(await probe is [1], "Missing full subscriber assignment.");
+        }
+
+        await Preflight();
+        var unused = group.GetHeadsAsync([1], token);
+        peer.Reply(await peer.NextAsync(Request.GetTails), new Wire.MapOfChannelAndPosition());
+        Check((await unused).Count == 0, "Queried a channel without pages.");
+        var heads = group.GetHeadsAsync([1], token);
+        peer.Reply(await peer.NextAsync(Request.GetTails), new Wire.MapOfChannelAndPosition { Positions = { [1] = first } });
+        peer.Reply(await peer.NextAsync(Request.GetSubscriberHeads, channels),
+            new Wire.MapOfChannelAndPosition { Positions = { [1] = head } });
+        Check((await heads)[1] == new TopicPosition(59, -1), "Lost the boundary before the first element.");
+        var progress = group.GetLastCommittedAsync(token);
+        peer.Reply(await peer.NextAsync(Request.GetLastCommited), new Wire.MapOfChannelAndPosition
+            { Positions = { [0] = empty, [1] = first } });
+        Check(await progress is { Count: 1 } map && map[1] == position, "Invented progress for the null position.");
+        var peek = group.PeekAsync(1, position, token);
+        peer.Reply(await peer.NextAsync(Request.PeekAtPosition, new Wire.ChannelAndPosition { Channel = 1, Position = first }),
+            new Wire.TopicElement { Channel = 1, Position = first, Value = ByteString.CopyFrom(PofBinary.Wrap(codec.Serialize(100L))) });
+        Check(await peek is { Value: 100L, Receipt: null }, "Peek delivered a committable receipt.");
+
+        // Java CE 26.10 PageElement, channel 1, page 59, offset 0, Int64 100.
+        var row = ByteString.CopyFrom(Convert.FromHexString("1241041542A40109013B00B4D681D9DA68"));
+        var receive = group.ReceiveFromChannelAsync(1, 1, token);
+        peer.Reply(await peer.NextAsync(Request.Receive, new Wire.ReceiveRequest { Channel = 1, MaxMessages = 1 }),
+            new Wire.ReceiveResponse { HeadPosition = empty, Values = { row } });
+        Check(await receive is [{ Value: 100L, Receipt: not null } delivery] && delivery.Position == position,
+            "Full receive lost the PageElement identity.");
+
+        var request = new Wire.SeekRequest { ByPosition = new Wire.MapOfChannelAndPosition { Positions = { [1] = first } } };
+        var result = new Wire.SeekResponse { Positions = { [1] = new Wire.SeekedPositions { Head = At(59, 1), SeekedTo = first } } };
+        var seek = group.SeekAsync(1, position, token);
+        peer.Reply(await peer.NextAsync(Request.SeekSubscriber, request), result);
+        Check(await seek == position, "Returned the resume head instead of the seek position.");
+
+        // Losing and regaining channel 1 between preflight and dispatch still fences the original request.
+        peer.Event(Wire.SubscriberEventType.SubscriberDisconnected);
+        peer.Event(Wire.SubscriberEventType.SubscriberChannelAllocation, 1);
+        await peer.PingAsync(token);
+        await Reject<InvalidOperationException>(group.SeekAsync(1, position, token));
+        await Preflight();
+        var racing = group.SeekAsync(1, position, token);
+        long id = await peer.NextAsync(Request.SeekSubscriber, request);
+        peer.Event(Wire.SubscriberEventType.SubscriberChannelsLost);
+        peer.Event(Wire.SubscriberEventType.SubscriberChannelAllocation, 1);
+        peer.Reply(id, result);
+        await CheckUncertain(racing, cancelled: false);
+
+        await Preflight();
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var pending = group.SeekAsync(1, position, caller.Token);
+        long late = await peer.NextAsync(Request.SeekSubscriber, request);
+        await caller.CancelAsync();
+        await CheckUncertain(pending, cancelled: true);
+        peer.Reply(late, result);
+        var malformed = group.SeekAsync(1, position, token);
+        peer.Reply(await peer.NextAsync(Request.SeekSubscriber, request), new Wire.SeekResponse());
+        await CheckUncertain(malformed, cancelled: false);
+
+        var invalid = group.ReceiveFromChannelAsync(1, 1, token);
+        peer.Reply(await peer.NextAsync(Request.Receive), new Wire.ReceiveResponse { HeadPosition = first, Values = { row, row } });
+        await Reject<InvalidDataException>(invalid);
+        Check(!group.SupportsSeek, "A retired subscriber retained its seek capability.");
+        Console.WriteLine("Verified gRPC full subscriber initialization, controls, delivery and seek ownership.");
     }
 
     private static async Task Reject<T>(Task operation) where T : Exception
@@ -466,7 +590,8 @@ internal static class GrpcTopicChecks
         {
             var request = await _requests.Reader.ReadAsync(deadline);
             var frame = request.Message.Unpack<Wire.TopicServiceRequest>();
-            int id = expected is Request.EnsurePublisher or Request.EnsureSimpleSubscriber or Request.EnsureTopic
+            int id = expected is Request.EnsurePublisher or Request.EnsureSimpleSubscriber
+                or Request.EnsureSubscriber or Request.EnsureTopic
                 or Request.DestroyTopic or Request.GetChannelCount or Request.GetSubscriberGroups ? 0 : 7;
             Check(payload == null || Any.Pack(payload).Equals(frame.Message), $"Invalid payload for {expected}.");
             Check(frame.Type == expected && frame.ProxyId == id, $"Unexpected {frame.Type} for {frame.ProxyId}.");

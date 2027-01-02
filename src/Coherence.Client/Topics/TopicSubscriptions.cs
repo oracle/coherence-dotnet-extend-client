@@ -42,7 +42,7 @@ public static class TopicSubscriptions
         ArgumentException.ThrowIfNullOrWhiteSpace(options.Group);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRecoveries);
         cancellationToken.ThrowIfCancellationRequested();
-        var settings = new TopicSubscriberOptions { Group = options.Group, Channels = options.Channels?.ToArray() };
+        var settings = new TopicSubscriberOptions { Group = options.Group, Channels = options.Channels?.ToArray(), Mode = options.Mode };
         var topic = await session.GetTopicAsync<T>(topicName, cancellationToken).ConfigureAwait(false);
         var reader = await topic.CreateSubscriberAsync(settings, cancellationToken).ConfigureAwait(false);
         if (reader is not ISubscriberConnection)
@@ -62,12 +62,45 @@ public static class TopicSubscriptions
         private bool _needsReader;
 
         public string Group => options.Group!;
+        public TopicSubscriberMode Mode => options.Mode;
         public int RecoveryCount => Volatile.Read(ref _recovered);
 
         public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken cancellationToken = default) =>
             RunAsync(ct => _current.GetOwnedChannelsAsync(ct), cancellationToken);
 
-        public Task<IReadOnlyList<TopicElement<T>>> ReceiveAsync(int limit = 1, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyDictionary<int, TopicPosition>> GetHeadsAsync(CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.GetHeadsAsync(ct), cancellationToken);
+
+        public Task<IReadOnlyDictionary<int, TopicPosition>> GetTailsAsync(CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.GetTailsAsync(ct), cancellationToken);
+
+        public Task<IReadOnlyDictionary<int, TopicPosition>> GetLastCommittedAsync(CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.GetLastCommittedAsync(ct), cancellationToken);
+
+        public Task HeartbeatAsync(CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.HeartbeatAsync(ct), cancellationToken);
+
+        public Task<TopicPeekResult<T>?> PeekAsync(int channel, TopicPosition position,
+            CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.PeekAsync(channel, position, ct), cancellationToken);
+
+        public Task<bool> CanSeekAsync(int channel, CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.CanSeekAsync(channel, ct), cancellationToken);
+
+        public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.SeekAsync(channel, position, ct), cancellationToken);
+
+        public Task<IReadOnlyList<TopicElement<T>>> ReceiveAsync(int limit = 1, CancellationToken cancellationToken = default) =>
+            ReceiveAsync(null, limit, cancellationToken);
+
+        public Task<IReadOnlyList<TopicElement<T>>> ReceiveFromChannelAsync(int channel, int limit = 1,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(channel);
+            return ReceiveAsync(channel, limit, cancellationToken);
+        }
+
+        private Task<IReadOnlyList<TopicElement<T>>> ReceiveAsync(int? channel, int limit, CancellationToken cancellationToken)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 65_536);
@@ -83,7 +116,9 @@ public static class TopicSubscriptions
                     }
                     try
                     {
-                        return await _current.ReceiveAsync(limit, ct).ConfigureAwait(false);
+                        return channel.HasValue
+                            ? await _current.ReceiveFromChannelAsync(channel.Value, limit, ct).ConfigureAwait(false)
+                            : await _current.ReceiveAsync(limit, ct).ConfigureAwait(false);
                     }
                     catch (Exception error) when (!ct.IsCancellationRequested &&
                         error is not (InvalidDataException or InvalidCastException or UncertainTopicOperationException) &&

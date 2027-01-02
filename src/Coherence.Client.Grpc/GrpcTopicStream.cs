@@ -25,7 +25,7 @@ internal sealed partial class GrpcConnection
         internal Request Type { get; set; }
         internal bool UsesTopicName => Type is Request.DestroyTopic or Request.GetChannelCount or Request.GetSubscriberGroups;
         internal bool AllowsCompletionOnly => Type is Request.EnsureSubscriberGroup
-            or Request.DestroySubscriberGroup or Request.DestroyTopic;
+            or Request.DestroySubscriberGroup or Request.DestroyTopic or Request.SubscriberHeartbeat;
         internal bool Dispatched { get; set; }
         internal TopicAssignment? AtReply { get; set; }
         internal bool CanDispatch(TopicAssignment current) => owner == null || current.Owner(channel) == owner;
@@ -147,7 +147,7 @@ internal sealed partial class GrpcConnection
         }
     }
 
-    internal void RecordTopicOwnership(TopicCall call, IEnumerable<int> channels)
+    internal TopicAssignment RecordTopicOwnership(TopicCall call, int[] channels)
     {
         lock (_gate)
         {
@@ -155,7 +155,11 @@ internal sealed partial class GrpcConnection
             if (_topic!.Assignment == call.AtReply)
             {
                 _topic.Assign(channels);
+                return _topic.Assignment;
             }
+            // Preserve the preflight generation for dispatch even when the
+            // same channel number was lost and regained before we got here.
+            return new TopicAssignment(call.AtReply!, channels);
         }
     }
 

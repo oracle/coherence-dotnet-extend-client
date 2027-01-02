@@ -16,7 +16,7 @@ using Tangosol.Util;
 
 namespace Oracle.Coherence.Client.Extend;
 
-internal sealed class ExtendTopic : RemoteService, ITopicTransport
+internal sealed partial class ExtendTopic : RemoteService, ITopicTransport
 {
     private readonly string _name;
     private readonly IPrincipal? _principal;
@@ -168,7 +168,8 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
         return new Publisher(channel, receiver, batchBytes, count);
     }
 
-    public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
+    public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, TopicSubscriberMode mode,
+        CancellationToken token)
     {
         _controls.CheckOpen();
         // Java's connector reports only group assignments. An anonymous
@@ -180,10 +181,23 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
                 ? Enumerable.Range(0, await GetChannelCountAsync(token).ConfigureAwait(false)).ToArray()
                 : channels;
         }
-        string uri = await _controls.EnsureSubscriberAsync(group, channels, token).ConfigureAwait(false);
+        string uri = await _controls.EnsureSubscriberAsync(group, channels, mode, token).ConfigureAwait(false);
         var receiver = new TopicReceiver(anonymous);
         var channel = await AcceptAsync(uri, receiver, token).ConfigureAwait(false);
-        return new Subscriber(channel, receiver);
+        var subscriber = new Subscriber(channel, receiver, mode);
+        if (mode == TopicSubscriberMode.Full)
+        {
+            try
+            {
+                await subscriber.InitializeAsync(group == null, token).ConfigureAwait(false);
+            }
+            catch
+            {
+                await subscriber.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        return subscriber;
     }
 
     public ValueTask DisposeAsync() => new(Task.Run(() =>
@@ -238,7 +252,8 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
         public ValueTask DisposeAsync() => new(Task.Run(channel.Close));
     }
 
-    internal sealed class Subscriber(IChannel channel, TopicReceiver receiver) : ISubscriberTransport
+    internal sealed partial class Subscriber(IChannel channel, TopicReceiver receiver,
+        TopicSubscriberMode mode = TopicSubscriberMode.Simple) : ISubscriberTransport
     {
         private readonly IConnection _connection = channel.Connection;
 
@@ -249,7 +264,11 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
             token.ThrowIfCancellationRequested();
             receiver.CheckOpen();
             return TopicRequest.SendAsync<IReadOnlyList<int>>(channel, TopicRequest.GetOwnedChannels, null,
-                r => r.OwnedChannels ?? throw new InvalidDataException("Invalid topic channel assignment."), token);
+                r =>
+                {
+                    _ownership = r.Assignment;
+                    return r.OwnedChannels ?? throw new InvalidDataException("Invalid topic channel assignment.");
+                }, token);
         }
 
         public Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token)
@@ -265,6 +284,10 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
 
         public Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token)
         {
+            if (mode != TopicSubscriberMode.Simple)
+            {
+                throw new NotSupportedException("A full subscriber receives from one channel at a time.");
+            }
             receiver.CheckOpen();
             return TopicRequest.SendAsync<IReadOnlyList<TopicDelivery>>(channel, TopicRequest.SimpleReceive,
                 w => w.WriteInt32(11, limit), r =>

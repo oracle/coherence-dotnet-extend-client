@@ -14,6 +14,7 @@ internal static class TopicLifetimeChecks
     internal static async Task RunAsync()
     {
         await CheckRecoveryAsync();
+        await CheckControlsAsync();
         // A provider that completes an open after cancellation must not orphan a resource.
         var pending = new TaskCompletionSource<ITopicTransport>(TaskCreationOptions.RunContinuationsAsynchronously);
         var late = new Probe();
@@ -86,6 +87,46 @@ internal static class TopicLifetimeChecks
         await deleting;
         Check((await replacement).IsActive, "Reacquisition interrupted the original destroy");
         Console.WriteLine("Verified cancellation, unreadable values and reacquisition after uncertain or early destroy.");
+    }
+
+    private static async Task CheckControlsAsync()
+    {
+        var first = new Probe { SupportsSeek = true };
+        var next = new Probe();
+        var queue = new Queue<Probe>([first, next]);
+        await using var session = new CoherenceSession(new Session(() => Task.FromResult<ITopicTransport>(queue.Dequeue())));
+        var options = new TopicSubscriberOptions { Group = "group", Mode = TopicSubscriberMode.Full };
+        await using var reader = await session.OpenRecoveringSubscriberAsync<long>("positions", options, 1);
+        var delivery = (await reader.ReceiveFromChannelAsync(1)).Single();
+        Check(reader.Mode == TopicSubscriberMode.Full && await reader.CanSeekAsync(1), "Missing seek capability");
+        first.Owned = [0];
+        Check(!await reader.CanSeekAsync(1), "Seek was advertised after ownership loss");
+        await Reject<InvalidOperationException>(() => reader.SeekAsync(1, delivery.Position));
+        await Reject<InvalidOperationException>(() => reader.ReceiveFromChannelAsync(1));
+        first.Owned = [0, 1];
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        await Reject<OperationCanceledException>(() => reader.SeekAsync(1, delivery.Position, cancellation.Token));
+        Check(first.Seeks == 0, "Dispatched an ineligible seek");
+        first.Disconnect();
+        var replacement = (await reader.ReceiveFromChannelAsync(1)).Single();
+        Check(reader.RecoveryCount == 1 && next.Mode == TopicSubscriberMode.Full && !await reader.CanSeekAsync(1),
+            "Recovery retained an old capability or changed subscriber protocol");
+        await Reject<NotSupportedException>(() => reader.SeekAsync(1, replacement.Position));
+        Check(next.Seeks == 0, "Seek was sent to a replacement without support");
+        next.SupportsSeek = true;
+        next.LoseSeek = true;
+        await Reject<UncertainTopicOperationException>(() => reader.SeekAsync(1, replacement.Position));
+        await Reject<InvalidOperationException>(() => replacement.CommitAsync());
+        await Reject<InvalidOperationException>(() => reader.ReceiveAsync());
+        Check(next.Seeks == 1 && !await reader.CanSeekAsync(1), "Replayed a seek or reused an uncertain cursor");
+        var inconsistent = new Probe { SupportsSeek = true, Committed = new TopicPosition(1, 0) };
+        queue.Enqueue(inconsistent);
+        await using var check = await session.OpenRecoveringSubscriberAsync<long>("inconsistent", options, 1);
+        var error = await Reject<UncertainTopicOperationException>(() => check.SeekAsync(1, new TopicPosition(1, -1)));
+        Check(error.InnerException is InvalidDataException && inconsistent.Seeks == 1 && !await check.CanSeekAsync(1),
+            "An acknowledged rewind left committed progress ahead of the cursor");
+        Console.WriteLine("Verified per-binding seek capability, ownership, cancellation and lost seek confirmation.");
     }
 
     private static async Task CheckRecoveryAsync()
@@ -206,18 +247,40 @@ internal static class TopicLifetimeChecks
         private int _offset;
         public Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token) =>
             Task.FromResult<IPublisherTransport>(this);
-        public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
+        public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, TopicSubscriberMode mode, CancellationToken token)
         {
             ++Opens;
             Selection = channels;
+            Mode = mode;
             if (OpenReply == null) return this;
             using var registration = token.Register(() => Cancelled.TrySetResult());
             Started.SetResult();
             return await OpenReply.Task;
         }
 
+        internal TopicSubscriberMode Mode;
+        internal int[] Owned = [0, 1];
+        internal TopicPosition? Committed;
+        public Task<IReadOnlyDictionary<int, TopicPosition>> GetLastCommittedAsync(CancellationToken token) =>
+            Task.FromResult<IReadOnlyDictionary<int, TopicPosition>>(Committed == null
+                ? new Dictionary<int, TopicPosition>() : new Dictionary<int, TopicPosition> { [1] = Committed });
+
+        internal bool LoseSeek;
+        internal int Seeks;
+        public bool SupportsSeek { get; set; }
+
         public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token) =>
-            Task.FromResult<IReadOnlyList<int>>([0, 1]);
+            Task.FromResult<IReadOnlyList<int>>(Owned);
+
+        public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token)
+        {
+            ++Seeks;
+            if (LoseSeek) throw new UncertainTopicOperationException("seek", new IOException("Lost confirmation"));
+            return Task.FromResult(position);
+        }
+
+        public Task<IReadOnlyList<TopicDelivery>> ReceiveFromChannelAsync(int channel, int limit, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<TopicDelivery>>([new(channel, new TopicPosition(1, _offset++), 42L)]);
 
         public Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token)
         {

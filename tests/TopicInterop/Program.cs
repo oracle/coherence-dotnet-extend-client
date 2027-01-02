@@ -48,6 +48,8 @@ await using (var session = await builder.ConnectAsync(token))
         await ExerciseAsync(session, args[2], token);
         await CheckReassignmentAsync(session, token);
         await CheckModesAsync(session, token);
+        await CheckFullAsync(session, token);
+        await CheckAnonymousFullAsync(session, token);
         await CheckCapacityAsync(session, token);
         await CheckLifecycleAsync(session, token);
         await CheckRecoveryAsync(session, args[0] == "grpc", args[2], token);
@@ -104,6 +106,103 @@ static async Task ExerciseAsync(ICoherenceSession session, string work, Cancella
     await Reject<ObjectDisposedException>(() => subscriber.ReceiveAsync(1, token));
 }
 
+static async Task CheckFullAsync(ICoherenceSession session, CancellationToken token)
+{
+    await using var topic = await session.GetTopicAsync<long>("full", token);
+    await using var reader = await topic.CreateSubscriberAsync(
+        new TopicSubscriberOptions { Group = "control", Mode = TopicSubscriberMode.Full }, token);
+    await using var writer = await topic.CreatePublisherAsync(token);
+    Check(reader.Mode == TopicSubscriberMode.Full, "Fell back to simple delivery");
+    await reader.HeartbeatAsync(token);
+    Check((await reader.GetOwnedChannelsAsync(token)).Order().SequenceEqual([0, 1]), "Missing full reader channels");
+    Check((await reader.GetLastCommittedAsync(token)).Count == 0, "New group had committed positions");
+    Check((await reader.GetHeadsAsync(token)).Count == 0 && (await reader.GetTailsAsync(token)).Count == 0,
+        "An empty channel had stored elements");
+
+    async Task<TopicElement<long>> Read(int channel)
+    {
+        while (true)
+        {
+            var rows = await reader.ReceiveFromChannelAsync(channel, 1, token);
+            if (rows.Count != 0) return rows.Single();
+            await Task.Delay(25, token);
+        }
+    }
+
+    var independent = await writer.PublishAsync(77L, 0, token);
+    const long start = 9_007_199_254_740_993L;
+    var positions = new List<TopicPosition>();
+    for (int i = 0; i < 4; i++)
+    {
+        var result = await writer.PublishAsync(start + i, 1, token);
+        positions.Add(result.Position ?? throw new InvalidDataException("Publication has no position"));
+    }
+    var heads = await reader.GetHeadsAsync(token);
+    var tails = await reader.GetTailsAsync(token);
+    Check(heads.Count == 2 && tails[0] == independent.Position && tails[1] == positions[3], "Wrong topic boundaries");
+    var peek = await reader.PeekAsync(1, positions[1], token);
+    Check(peek?.Value == start + 1 && peek.Position == positions[1], "Peek missed the second value");
+    var other = await Read(0);
+    var first = await Read(1);
+    Check(first.Position == positions[0] && first.Value == start && other.Value == 77, "Peek moved the cursor");
+    await CommitAsync(first, token);
+    Check((await reader.GetLastCommittedAsync(token))[1] == first.Position, "Missing committed position");
+    var stale = await Read(1);
+    Check(stale.Value == start + 1, "Wrong second value");
+    Check(await reader.CanSeekAsync(1, token), "Initialized full reader cannot seek");
+
+    // Check both a partially consumed channel and a fully drained one. No
+    // intervening publication may wake a stalled subscriber in either case.
+    for (int pass = 0; pass < 2; pass++)
+    {
+        Check(await reader.SeekAsync(1, first.Position, token) == first.Position, "Wrong seek result");
+        Check((await stale.CommitAsync(token)).Status == TopicCommitStatus.Rejected, "Committed a pre-seek receipt");
+        if (pass == 0) await CommitAsync(other, token);
+        for (int i = 1; i < 4; i++)
+        {
+            stale = await Read(1);
+            Check(stale.Value == start + i && stale.Position == positions[i], "Missing or reordered replay");
+        }
+        Check((await reader.ReceiveFromChannelAsync(1, 1, token)).Count == 0, "Channel failed to drain");
+    }
+    await CommitAsync(stale, token);
+    Check(await reader.SeekAsync(1, tails[1], token) == tails[1], "Failed to seek to the tail");
+    Check((await reader.ReceiveAsync(2, token)).Count == 0, "Tail seek redelivered an old value");
+    await writer.PublishAsync(99L, 1, token);
+    var after = await NextAsync(reader, token);
+    Check(after.Value == 99 && after.Channel == 1, "Full reader failed to advance from the tail");
+    await CommitAsync(after, token);
+    Check(await topic.GetRemainingMessagesAsync("control", token) == 0, "Full reader left a backlog");
+    Console.WriteLine("Verified full channel reads, heartbeat, positions, peek, scoped seek and ordered replay.");
+}
+
+static async Task CheckAnonymousFullAsync(ICoherenceSession session, CancellationToken token)
+{
+    await using var topic = await session.GetTopicAsync<long>("full-private", token);
+    await using var reader = await topic.CreateSubscriberAsync(
+        new TopicSubscriberOptions { Mode = TopicSubscriberMode.Full, Channels = [1] }, token);
+    Check(reader.Group == null && (await topic.GetSubscriberGroupsAsync(token)).Count == 0, "Leaked an anonymous group");
+    Check(!await reader.CanSeekAsync(0, token) && await reader.CanSeekAsync(1, token), "Ignored channel selection");
+    await Reject<InvalidOperationException>(() => reader.ReceiveFromChannelAsync(0, 1, token));
+    await using var writer = await topic.CreatePublisherAsync(token);
+    await writer.PublishAsync(50L, 0, token);
+    var first = await writer.PublishAsync(51L, 1, token);
+    await writer.PublishAsync(52L, 1, token);
+    var heads = await reader.GetHeadsAsync(token);
+    Check(heads.Count == 1 && heads.ContainsKey(1), "Head snapshot leaked an unselected channel");
+    await Reject<InvalidOperationException>(() => reader.SeekAsync(0, heads[1], token));
+    Check((await NextAsync(reader, token)).Position == first.Position, "Anonymous reader missed its first value");
+    var last = await NextAsync(reader, token);
+    Check(last.Value == 52 && (await reader.ReceiveAsync(1, token)).Count == 0, "Anonymous reader failed to drain");
+    await reader.SeekAsync(1, heads[1], token);
+    Check((await last.CommitAsync(token)).Status == TopicCommitStatus.Rejected, "Anonymous receipt survived a seek");
+    Check((await NextAsync(reader, token)).Value == 51, "Head seek skipped the first retained value");
+    var replay = await NextAsync(reader, token);
+    Check(replay.Value == 52 && replay.Position == last.Position, "Anonymous replay changed position");
+    await CommitAsync(replay, token);
+    Console.WriteLine("Verified full anonymous selection, head seek and stale receipt rejection.");
+}
+
 static async Task CheckModesAsync(ICoherenceSession session, CancellationToken token)
 {
     await using var topic = await session.GetTopicAsync<long>("modes", token);
@@ -148,6 +247,11 @@ static async Task CheckModesAsync(ICoherenceSession session, CancellationToken t
         Check(await row.IsCommittedAsync(token), "Missed committed position");
         Check((await reader.ReceiveAsync(2, token)).Count == 0, "Delivery on unselected channel");
     }
+    Check(!await all.CanSeekAsync(first.Channel, token), "Simple mode advertised seek");
+    await Reject<NotSupportedException>(() => all.SeekAsync(first.Channel, first.Position, token));
+    await Reject<NotSupportedException>(() => all.ReceiveFromChannelAsync(first.Channel, 1, token));
+    await Reject<NotSupportedException>(() => all.GetHeadsAsync(token));
+    await Reject<NotSupportedException>(() => all.HeartbeatAsync(token));
     Check(!await first.IsCommittedAsync(token), "Commit changed another subscriber's progress");
     await all.DisposeAsync();
     await Reject<ObjectDisposedException>(() => first.IsCommittedAsync(token));
