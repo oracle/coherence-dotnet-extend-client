@@ -6,6 +6,7 @@
  */
 using System.Security.Principal;
 
+using Oracle.Coherence.Client.Topics;
 using Tangosol.Net;
 using Tangosol.Net.Impl;
 using Tangosol.Net.Messaging;
@@ -17,7 +18,9 @@ public static class ExtendProvider
 {
     /// <summary>
     /// Use a file or assembly resource containing the cache configuration.
-    /// The proxy connection is established on first cache acquisition.
+    /// The cache connection opens on first cache acquisition. Topics use a
+    /// separate connection to the proxy selected by the topic name in this XML.
+    /// A proxy that rejects the topic protocols can still serve cache requests.
     /// </summary>
     public static CoherenceBuilder UseExtend(this CoherenceBuilder builder, string configuration) =>
         builder.UseExtend(configuration, null);
@@ -49,10 +52,13 @@ public static class ExtendProvider
     }
 }
 
-internal sealed class ExtendSession(DefaultConfigurableCacheFactory factory) : ISessionTransport
+internal sealed class ExtendSession(DefaultConfigurableCacheFactory factory) : ISessionTransport, ITopicSessionTransport
 {
     private Task _pendingCleanup = Task.CompletedTask;
     private readonly IPrincipal? _principal = Thread.CurrentPrincipal;
+
+    public Task<ITopicTransport> OpenTopicAsync(string name, CancellationToken token) =>
+        ExtendTopic.OpenAsync(factory, name, _principal, token);
 
     public async Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token)
     {

@@ -1,4 +1,4 @@
-# Typed .NET cache client compatibility
+# Typed .NET client compatibility
 
 This is a development preview for .NET 10 and .NET 11. The table describes the repository’s test targets and runtime checks. It does not establish a release date or production support commitment.
 
@@ -48,7 +48,15 @@ The [release resolver](../tests/scripts/coherence-releases.py) selects the lates
 
 After connection loss, a subsequent cache operation can acquire a new binding. A dispatched write that loses confirmation raises `UncertainMutationException`. Inspect the affected state before retrying. Listener overflow, disconnect, truncate and destroy invalidate the stream. Recovering views discard invalid snapshots and query current state after subscribing again. Rebuild other dependent state explicitly. Neither path replays missed events.
 
-Topics and a full LINQ provider remain outside the typed preview.
+A full LINQ provider remains outside the typed preview.
+
+## Topics preview
+
+The [Java interoperability fixture](../tests/TopicInterop/README.md) exercises a separate topic service through `GetTopicAsync<T>`. It targets paged topics on 15.1.1, 26.1.0, 26.10 and 27.01-SNAPSHOT over both providers. The 14.1.1 Extend and 14.1.2 Extend and gRPC controls require explicit rejection of Topics with continued cache access. The cache protocol version alone does not establish topic support.
+
+Both transports support channel and group queries, durable group creation and deletion, explicit publication channels, bounded receives, manual commits and topic destruction. Simple named subscribers use a paged POF topic. The client does not expose anonymous subscribers, full subscriber controls or seek.
+
+`IsActive` reflects the observed local binding. After it becomes inactive, reacquire the topic from the session and create a fresh subscriber to resume from durable progress. A full topic declines an offer with `TopicPublishStatus.Full`. A dispatched mutation with a lost confirmation raises `UncertainTopicOperationException`. Reconcile the outcome before retrying. Coordinate destruction and recreation because both providers target the server topic by name.
 
 ## Qualification evidence
 

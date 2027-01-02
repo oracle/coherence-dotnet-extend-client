@@ -62,11 +62,12 @@ The [stock update example](../ProviderConsumer/Stock.cs) compiles against the sh
 
 ## Updating the wire definitions
 
-The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains four files from [Coherence CE 26.10](https://github.com/oracle/coherence/tree/23a7d3199a51e074e5507decc8b27b559fc86a4e/prj/coherence-grpc/src/main/proto), including CacheService v2 operation 29.
+The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) contains five files from [Coherence CE 26.10](https://github.com/oracle/coherence/tree/23a7d3199a51e074e5507decc8b27b559fc86a4e/prj/coherence-grpc/src/main/proto), including CacheService v2 operation 29.
 
 * `proxy_service_v1.proto`
 * `proxy_service_messages_v1.proto`
 * `common_messages_v1.proto`
 * `cache_service_messages_v1.proto`
+* `topic_service_messages_v1.proto` for the [Topics tests](../TopicInterop/README.md)
 
-When updating, copy all four from one revision, update the link above and keep the upstream license headers. The local edits set `option csharp_namespace = "Oracle.Coherence.Client.Grpc.Protocol";`, remove unused imports and strip trailing whitespace. Keep the wire package, field numbers and service names intact. Building the provider regenerates internal C# bindings under `obj` with Grpc.Tools. Run the script above against the full release matrix before committing an update.
+When updating, copy all five from one revision, update the link above and keep the upstream license headers. The local edits set `option csharp_namespace = "Oracle.Coherence.Client.Grpc.Protocol";`, remove unused imports and strip trailing whitespace. The Topics schema adds `.Topic` to the C# namespace to avoid enum collisions. Keep the wire package, field numbers and service names intact. Building the provider regenerates internal C# bindings under `obj` with Grpc.Tools. Run the script above against the full release matrix before committing an update.

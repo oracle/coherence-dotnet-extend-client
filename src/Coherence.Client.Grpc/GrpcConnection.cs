@@ -10,13 +10,14 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Oracle.Coherence.Client.Grpc.Protocol;
+using Oracle.Coherence.Client.Topics;
 
 namespace Oracle.Coherence.Client.Grpc;
 
-/// <summary>One CacheService subchannel. Correlate unary and bounded batch responses by request ID.</summary>
+/// <summary>One negotiated service subchannel. Correlate unary and bounded batch responses by request ID.</summary>
 internal sealed partial class GrpcConnection : IAsyncDisposable
 {
-    private readonly GrpcChannel _channel;
+    private readonly IDisposable? _channel;
     private readonly AsyncDuplexStreamingCall<ProxyRequest, ProxyResponse> _call;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
@@ -47,31 +48,38 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
         }
     }
 
-    private sealed class Pending(ProxyRequest request, string? mutation, CancellationToken token, Batch? batch)
+    private sealed class Pending(ProxyRequest request, string? mutation, CancellationToken token, Batch? batch,
+        TopicCall? topic)
     {
         internal readonly TaskCompletionSource<ProxyResponse> Completion =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ProxyRequest Request => request;
         internal Batch? Responses => batch;
+        internal TopicCall? Topic => topic;
         internal bool Cancelled => token.IsCancellationRequested;
         internal ProxyResponse? Result { get; set; }
         internal bool Dispatched { get; set; }
 
-        internal Exception LostConfirmation(Exception cause) =>
-            Dispatched && mutation != null ? new UncertainMutationException(mutation, cause) : cause;
+        internal Exception LostConfirmation(Exception cause)
+        {
+            if (!Dispatched || mutation == null) return cause;
+            return topic != null
+                ? new UncertainTopicOperationException(mutation, cause)
+                : new UncertainMutationException(mutation, cause);
+        }
     }
 
-    private GrpcConnection(GrpcChannel channel, TimeSpan timeout)
+    private GrpcConnection(ProxyService.ProxyServiceClient client, TimeSpan timeout, IDisposable? channel)
     {
         _timeout = timeout;
         _channel = channel;
         try
         {
-            _call = new ProxyService.ProxyServiceClient(_channel).subChannel(cancellationToken: _stop.Token);
+            _call = client.subChannel(cancellationToken: _stop.Token);
         }
         catch
         {
-            _channel.Dispose();
+            _channel?.Dispose();
             _stop.Dispose();
             throw;
         }
@@ -162,11 +170,18 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
         return await ConnectAsync(CreateChannel(endpoint, configureTls), init, timeout, token).ConfigureAwait(false);
     }
 
-    /// <summary>Take ownership of a channel and negotiate one CacheService stream.</summary>
-    internal static async Task<GrpcConnection> ConnectAsync(GrpcChannel channel, InitRequest init,
-        TimeSpan timeout, CancellationToken token)
+    /// <summary>Take ownership of a channel and negotiate one service stream.</summary>
+    internal static Task<GrpcConnection> ConnectAsync(GrpcChannel channel, InitRequest init,
+        TimeSpan timeout, CancellationToken token) =>
+        ConnectAsync(new ProxyService.ProxyServiceClient(channel), init, timeout, token, channel);
+
+    internal static async Task<GrpcConnection> ConnectAsync(ProxyService.ProxyServiceClient client,
+        InitRequest init, TimeSpan timeout, CancellationToken token, IDisposable? channel = null)
     {
-        var connection = new GrpcConnection(channel, timeout);
+        var connection = new GrpcConnection(client, timeout, channel)
+        {
+            _topic = init.Protocol == TopicService ? new TopicStream() : null
+        };
         try
         {
             // MoveNext can report an HTTP or TLS rejection synchronously. Register
@@ -175,10 +190,10 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
             connection._reader = connection.ReadAsync();
             connection._writer = connection.WriteAsync();
             var response = await initializing.ConfigureAwait(false);
-            var info = response.Init ?? throw new InvalidDataException("Missing CacheService initialization response.");
+            var info = response.Init ?? throw new InvalidDataException($"Missing {init.Protocol} initialization response.");
             if (info.ProtocolVersion < init.SupportedProtocolVersion || info.ProtocolVersion > init.ProtocolVersion)
             {
-                throw new NotSupportedException($"Unsupported CacheService version {info.ProtocolVersion}.");
+                throw new NotSupportedException($"Unsupported {init.Protocol} version {info.ProtocolVersion}.");
             }
             connection.Negotiated = info;
             await connection.PingAsync(token).ConfigureAwait(false);
@@ -248,10 +263,10 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
     }
 
     private async Task<ProxyResponse> SendAsync(ProxyRequest request, string? mutation, CancellationToken token,
-        Batch? batch = null)
+        Batch? batch = null, TopicCall? topic = null)
     {
         token.ThrowIfCancellationRequested();
-        var pending = new Pending(request, mutation, token, batch);
+        var pending = new Pending(request, mutation, token, batch, topic);
         lock (_gate)
         {
             if (_failure != null)
@@ -274,9 +289,10 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
             {
                 if (_pending.Remove(request.Id))
                 {
-                    if (pending.LostConfirmation(error) is UncertainMutationException uncertain)
+                    var failure = pending.LostConfirmation(error);
+                    if (failure != error)
                     {
-                        throw uncertain;
+                        throw failure;
                     }
                     throw;
                 }
@@ -297,6 +313,12 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
                 {
                     if (!_pending.TryGetValue(id, out var pending) || pending.Cancelled)
                     {
+                        continue;
+                    }
+                    if (pending.Topic != null && _topic!.PrepareDispatch(pending.Topic) is { } rejection)
+                    {
+                        _pending.Remove(id);
+                        pending.Completion.TrySetException(rejection);
                         continue;
                     }
                     pending.Dispatched = true;
@@ -322,7 +344,17 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
                 {
                     if (response.Message != null)
                     {
-                        ReceiveEvent(response.Message.Unpack<NamedCacheResponse>());
+                        if (_topic != null)
+                        {
+                            lock (_gate)
+                            {
+                                _topic.ReceiveEvent(response.Message);
+                            }
+                        }
+                        else
+                        {
+                            ReceiveEvent(response.Message.Unpack<NamedCacheResponse>());
+                        }
                     }
                     continue;
                 }
@@ -364,6 +396,11 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
                 }
                 else if (pending.Result == null)
                 {
+                    if (pending.Topic != null)
+                    {
+                        // Stamp the reply on the reader, before the next ownership event can run.
+                        pending.Topic.AtReply = _topic!.Assignment;
+                    }
                     pending.Result = response;
                     return;
                 }
@@ -371,6 +408,8 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
             }
             var terminal = response.ResponseCase switch
             {
+                ProxyResponse.ResponseOneofCase.Complete when pending.Topic?.AllowsCompletionOnly == true =>
+                    pending.Result ?? response,
                 ProxyResponse.ResponseOneofCase.Complete => pending.Responses == null ? pending.Result : response,
                 ProxyResponse.ResponseOneofCase.Init when pending.Request.Init != null => response,
                 ProxyResponse.ResponseOneofCase.Heartbeat when pending.Request.Heartbeat != null => response,
@@ -433,7 +472,7 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
         Stop(new ObjectDisposedException(nameof(GrpcConnection)));
         await Task.WhenAll(_reader, _writer, _heartbeats).ConfigureAwait(false);
         _call.Dispose();
-        _channel.Dispose();
+        _channel?.Dispose();
         _stop.Dispose();
     }
 }

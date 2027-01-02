@@ -558,6 +558,9 @@ namespace Tangosol.Util.Daemon.QueueProcessor.Service.Peer.Initiator
                     }
                     else
                     {
+                        // Preserve a proxy's protocol negotiation failure just as
+                        // we preserve socket errors when no address succeeds.
+                        cause = e;
                         CacheFactory.Log("Error establishing a connection with " + address + ": " + e,
                                          CacheFactory.LogLevel.Info);
 

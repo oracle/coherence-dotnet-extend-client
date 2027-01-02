@@ -57,6 +57,7 @@ if (args is ["no-grpc-proxy"])
 }
 
 FragmentFrames.Verify();
+await GrpcTopicChecks.RunAsync();
 if (args is ["fragment-frames"])
 {
     return;

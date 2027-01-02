@@ -1,0 +1,296 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+using Oracle.Coherence.Client.Extend;
+using Oracle.Coherence.Client.Topics;
+using Tangosol.Net.Messaging.Impl;
+using Tangosol.Util.Daemon.QueueProcessor.Service.Peer.Initiator;
+using Tangosol.IO;
+using Tangosol.IO.Pof;
+using Tangosol.Net.Messaging;
+using Tangosol.Util;
+
+namespace TopicInterop;
+
+internal static class ExtendTopicChecks
+{
+    internal static void Run()
+    {
+        var receiver = new TopicReceiver();
+        var initial = receiver.Current;
+        Event(receiver, [10, 0x41, 1, 12, 0x56, 0x41, 2, 0, 1, 0x40]);
+        Check(initial.Owner(1) == receiver.Current.Owner(1), "Initial assignment lost an owned receipt");
+        Event(receiver, [10, 0x41, 1, 12, 0x56, 0x41, 1, 1, 0x40]);
+        Check(receiver.Current.Owner(0) == null, "Retained an unassigned channel");
+        receiver.Assign([0, 1]);
+        Check(initial.Owner(0) != receiver.Current.Owner(0), "Reassignment revived a lost receipt");
+        Check(initial.Owner(1) == receiver.Current.Owner(1), "Reassignment invalidated a retained channel");
+        foreach (byte ordinal in new byte[] { 2, 8 }) // ChannelsLost and connector Disconnected
+        {
+            var previous = receiver.Current;
+            Event(receiver, [10, 0x41, ordinal, 0x40]);
+            receiver.Assign([0, 1]);
+            receiver.CheckOpen();
+            Check(previous.Owner(1) != receiver.Current.Owner(1), "Disconnect revived a delivery");
+        }
+        Event(receiver, [0x40]); // GroupDestroyed is ordinal 0 and may be omitted.
+        Throws<InvalidOperationException>(receiver.CheckOpen);
+
+        // Raw PageElement: a POF Int64 followed by the channel, page, offset and timestamp.
+        byte[] bytes = [18, 0x41, 3, 21, 0x42, 42, 4, 1, 7, 3, 9];
+        var row = TopicWire.Decode(new Binary(bytes), new SimplePofContext(), initial);
+        Check(row.Value is 42L && row.Channel == 1 && row.Receipt == initial, "PageElement value or receipt changed");
+        foreach (int index in new[] { 0, 1, 2, 6, 7, 8, 9, 10 })
+        {
+            var malformed = (byte[])bytes.Clone();
+            malformed[index] = 0x40; // packed -1
+            Throws<InvalidDataException>(() => TopicWire.Decode(new Binary(malformed), new SimplePofContext(), initial));
+        }
+
+        var rejection = new ConnectionException("connection rejected")
+        {
+            InnerException = new PortableException("unsupported protocol: NamedTopicProtocol")
+        };
+        Check(ExtendTopic.Unsupported(new ConnectionException("connection failed", rejection)),
+            "Lost the nested protocol rejection");
+        Check(!ExtendTopic.Unsupported(new ConnectionException("connection rejected")),
+            "A generic connection failure is not a capability verdict");
+        DispatchChecks();
+        ControlChecks();
+        PublishChecks();
+        Console.WriteLine("Verified Extend topic generations, PageElement framing, protocol rejection, dispatch, lifecycle and full results.");
+    }
+
+    private sealed class Peer : TcpInitiator
+    {
+        internal Action<IRequest> OnPost { get; set; } = null!;
+        internal int Posts { get; private set; }
+
+        public override void Post(IMessage message)
+        {
+            ++Posts;
+            OnPost((IRequest)message);
+        }
+    }
+
+    private sealed class TestChannel : Channel
+    {
+        public override void Close() => IsOpen = false;
+    }
+
+    // Drive the real request registry, dispatch boundary and reply paths.
+    private static void DispatchChecks()
+    {
+        var peer = new Peer();
+        var receiver = new TopicReceiver();
+        var channel = new TestChannel
+        {
+            Id = 1,
+            Receiver = receiver,
+            Connection = new Connection { ConnectionManager = peer, IsOpen = true },
+            IsOpen = true
+        };
+
+        void Send(int id, CancellationToken token = default) =>
+            TopicRequest.SendAsync(channel, id, null, r => (long)r.Result, token,
+                id switch { 7 => "publish", 17 => "commit", _ => null }).WaitAsync(TimeSpan.FromSeconds(3))
+                .GetAwaiter().GetResult();
+
+        Throws<OperationCanceledException>(() => Send(7, new CancellationToken(true)));
+        Throws<OperationCanceledException>(() => Send(26, new CancellationToken(true)));
+        Check(peer.Posts == 0 && channel.IsOpen, "Pre-cancellation dispatched or closed a channel");
+        receiver.CheckOpen();
+        using var cancellation = new CancellationTokenSource();
+        peer.OnPost = _ => cancellation.Cancel();
+        Throws<UncertainTopicOperationException>(() => Send(7, cancellation.Token));
+        peer.OnPost = _ => throw new IOException("Lost connection after possible partial send");
+        Throws<UncertainTopicOperationException>(() => Send(17));
+        peer.OnPost = request => channel.Receive(new TopicReply
+        {
+            Channel = channel, RequestId = request.Id, IsFailure = true, Result = new InvalidDataException("Rejected")
+        });
+        Throws<InvalidDataException>(() => Send(7));
+        peer.OnPost = request => channel.Receive(new TopicReply
+        {
+            Channel = channel, RequestId = request.Id, Result = "malformed"
+        });
+        Throws<UncertainTopicOperationException>(() => Send(17));
+        Check(peer.Posts == 4, "Topic mutations must never be replayed");
+        using var lostReceive = new CancellationTokenSource();
+        peer.OnPost = _ => lostReceive.Cancel();
+        Throws<OperationCanceledException>(() => Send(26, lostReceive.Token));
+        Throws<InvalidOperationException>(receiver.CheckOpen);
+        Check(!channel.IsOpen && peer.Posts == 5, "Interrupted receive must retire its subscriber");
+    }
+
+    private sealed class Harness
+    {
+        internal Peer Peer { get; } = new();
+        internal TopicReceiver Receiver { get; } = new();
+        internal TestChannel Topic { get; }
+        internal TestChannel Service { get; }
+        internal TopicControls Controls { get; }
+
+        internal Harness()
+        {
+            var connection = new Connection { ConnectionManager = Peer, IsOpen = true };
+            Service = new TestChannel { Id = 1, Connection = connection, IsOpen = true };
+            Topic = new TestChannel
+            {
+                Id = 2, Connection = connection, Serializer = new SimplePofContext(), Receiver = Receiver, IsOpen = true
+            };
+            Controls = new TopicControls("orders", Service, Topic, Receiver);
+        }
+
+        internal void Expect(IChannel channel, int requestId, object? result, Action? beforeReply = null)
+        {
+            Peer.OnPost = request =>
+            {
+                Check(request.Channel == channel && request.TypeId == requestId, "Incorrect topic request routing");
+                if (requestId != 7)
+                {
+                    // Independent POF field numbers distinguish the topic name
+                    // on the service from the group on the accepted topic.
+                    using var stream = new MemoryStream();
+                    using var output = new DataWriter(stream);
+                    new Codec().Encode(channel, request, output);
+                    stream.Position = 0;
+                    using var input = new DataReader(stream);
+                    var reader = new PofStreamReader.UserTypeReader(input, new SimplePofContext(),
+                        input.ReadPackedInt32(), input.ReadPackedInt32());
+                    Check(channel == Service ? reader.ReadString(1) == "orders" : reader.ReadString(10) == "reader",
+                        "Incorrect topic or subscriber group on the wire");
+                }
+                beforeReply?.Invoke();
+                ((Channel)channel).Receive(new TopicReply
+                {
+                    Channel = channel, RequestId = request.Id, Result = result
+                });
+            };
+        }
+    }
+
+    private static void Wait(Task operation) => operation.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+
+    private static void ControlChecks()
+    {
+        var h = new Harness();
+        Check(h.Controls.IsActive, "An open topic must report active");
+        h.Expect(h.Service, 1, 2);
+        Check(h.Controls.GetChannelCountAsync(default).GetAwaiter().GetResult() == 2, "Missing channel count");
+        h.Expect(h.Service, 1, 0);
+        Throws<InvalidDataException>(() => Wait(h.Controls.GetChannelCountAsync(default)));
+        h.Expect(h.Service, 6, new[] { new TopicWire.Group("beta", 0), new TopicWire.Group("alpha", 0) });
+        Check(h.Controls.GetSubscriberGroupsAsync(default).GetAwaiter().GetResult().SequenceEqual(["alpha", "beta"]),
+            "Incorrect durable subscriber groups");
+        h.Expect(h.Service, 6, new[] { new TopicWire.Group("anonymous", 7) });
+        Throws<InvalidDataException>(() => Wait(h.Controls.GetSubscriberGroupsAsync(default)));
+        h.Expect(h.Topic, 2, null);
+        Wait(h.Controls.EnsureSubscriberGroupAsync("reader", default));
+        h.Expect(h.Topic, 1, int.MaxValue);
+        Check(h.Controls.GetRemainingMessagesAsync("reader", default).GetAwaiter().GetResult() == int.MaxValue,
+            "The remaining message count was truncated");
+        h.Expect(h.Topic, 1, -1);
+        Throws<InvalidDataException>(() => Wait(h.Controls.GetRemainingMessagesAsync("reader", default)));
+        h.Expect(h.Topic, 3, null);
+        Wait(h.Controls.DestroySubscriberGroupAsync("reader", default));
+
+        // Request 3 has different meanings on the two protocols. Java can
+        // destroy the named channel before replying on the service channel.
+        h.Expect(h.Service, 3, true, () =>
+        {
+            h.Receiver.OnMessage(new TopicEvent(4));
+            h.Topic.Close();
+        });
+        Wait(h.Controls.DestroyAsync(default));
+        Throws<InvalidOperationException>(() => Wait(h.Controls.DestroyAsync(default)));
+        Check(h.Peer.Posts == 9, "Stale destruction reached the service");
+
+        h = new Harness();
+        h.Receiver.OnMessage(new TopicEvent(4));
+        Check(!h.Controls.IsActive, "A remote destroy must retire the topic before its channel closes");
+        Throws<InvalidOperationException>(() => Wait(h.Controls.DestroySubscriberGroupAsync("reader", default)));
+        Throws<InvalidOperationException>(() => Wait(h.Controls.DestroyAsync(default)));
+        Check(h.Peer.Posts == 0, "Peer destruction allowed a stale group or topic operation");
+
+        h = new Harness();
+        Throws<OperationCanceledException>(() => Wait(h.Controls.DestroyAsync(new CancellationToken(true))));
+        h.Peer.OnPost = _ => throw new IOException("Lost group confirmation");
+        Throws<UncertainTopicOperationException>(() => Wait(h.Controls.EnsureSubscriberGroupAsync("reader", default)));
+        Throws<UncertainTopicOperationException>(() => Wait(h.Controls.DestroySubscriberGroupAsync("reader", default)));
+        Throws<IOException>(() => Wait(h.Controls.GetRemainingMessagesAsync("reader", default)));
+        h.Expect(h.Service, 3, false);
+        Throws<UncertainTopicOperationException>(() => Wait(h.Controls.DestroyAsync(default)));
+        Throws<InvalidOperationException>(() => Wait(h.Controls.DestroyAsync(default)));
+        Check(h.Peer.Posts == 4, "Group or topic request was replayed");
+
+        h = new Harness();
+        using var lost = new CancellationTokenSource();
+        h.Peer.OnPost = _ =>
+        {
+            h.Receiver.OnMessage(new TopicEvent(4));
+            lost.Cancel();
+        };
+        Throws<UncertainTopicOperationException>(() => Wait(h.Controls.DestroyAsync(lost.Token)));
+        Check(h.Peer.Posts == 1, "A destroy event cannot confirm or replay a lost service reply");
+    }
+
+    private static void PublishChecks()
+    {
+        var h = new Harness();
+        var publisher = new ExtendTopic.Publisher(h.Topic, h.Receiver, 4096, 2);
+        TopicPublishResult Offer(int accepted, ILongArray? results, string status)
+        {
+            h.Expect(h.Topic, 7, new TopicWire.Published(1, accepted, results, null, status));
+            return publisher.PublishAsync(1, 42L, default).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        }
+
+        var full = Offer(0, new LongSortedList(), "TopicFull");
+        Check(full is { Status: TopicPublishStatus.Full, Position: null, Channel: 1 }, "Missing full indication");
+        var position = new TopicPosition(7, 9);
+        var statuses = new LongSortedList { [0] = new TopicWire.PublisherStatus(1, position) };
+        foreach (var status in new[] { "TopicFull", "Retry" })
+        {
+            // The only element was accepted, even if this fills the topic
+            // or seals a page. A second send would duplicate the value.
+            var published = Offer(1, statuses, status);
+            Check(published.Status == TopicPublishStatus.Published && published.Position == position,
+                "Lost a confirmed publication");
+        }
+        Throws<UncertainTopicOperationException>(() => Offer(0, statuses, "TopicFull"));
+        Throws<UncertainTopicOperationException>(() => Offer(1, null, "TopicFull"));
+        Check(h.Peer.Posts == 5, "A topic offer was replayed");
+    }
+
+    private static void Event(TopicReceiver receiver, byte[] properties)
+    {
+        using var input = new DataReader(new MemoryStream(properties));
+        var application = new SimplePofContext();
+        var reader = new PofStreamReader.UserTypeReader(input, application, 25, 1);
+        var message = new TopicEvent(25);
+        message.ReadExternal(reader);
+        Check(reader.PofContext == application, "Protocol POF context leaked into the application");
+        receiver.OnMessage(message);
+    }
+
+    private static void Check(bool condition, string reason)
+    {
+        if (!condition) throw new InvalidOperationException(reason);
+    }
+
+    private static void Throws<T>(Action operation) where T : Exception
+    {
+        try
+        {
+            operation();
+        }
+        catch (T)
+        {
+            return;
+        }
+        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+    }
+}

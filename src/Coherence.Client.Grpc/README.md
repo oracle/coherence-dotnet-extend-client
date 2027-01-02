@@ -27,11 +27,33 @@ await orders.RemoveAsync(42);
 
 ## Connection and cache lifetime
 
-Each session opens one bidirectional `ProxyService.subChannel` and negotiates `CacheService` versions 1 through 2 with POF and the configured scope. The client requires an acknowledged heartbeat at startup and continues to check the stream periodically. It never switches providers. A terminal stream failure fails pending calls. A subsequent operation opens a replacement stream, negotiates the service again and acquires fresh cache IDs. Concurrent callers share this connection attempt. Cancelling one caller stops its wait. Disposing the session cancels the shared attempt. No operation is automatically resubmitted.
+Each session opens a bidirectional `ProxyService.subChannel` for caches and negotiates `CacheService` versions 1 through 2 with POF and the configured scope. The client requires an acknowledged heartbeat at startup and continues to check the stream periodically. It never switches providers. A terminal stream failure fails pending calls. A subsequent operation opens a replacement stream, negotiates the service again and acquires fresh cache IDs. Concurrent callers share this connection attempt. Cancelling one caller stops its wait. Disposing the session cancels the shared attempt. No operation is automatically resubmitted.
 
 The proxy owns cache IDs for the lifetime of the stream. Local release invalidates a typed handle and preserves the cache. Reacquiring the same name can reuse its ID on that stream. `DestroyAsync()` requires a live binding and sends the current cache ID without reconnecting. After a confirmed destroy, a lost destroy confirmation or an explicit destruction event, release the old handle before reacquiring the cache. The new handle uses a fresh proxy ID. Dispose the session to close the stream and release the proxy's resources.
 
 A missing mapping has `Found == false`. A stored null has `Found == true` and a null value. Cancellation or a deadline ends the local wait. If a put or remove loses its confirmation after dispatch, the client raises `UncertainMutationException` and never replays the request. Check the server state before deciding whether to write again.
+
+## Topics
+
+`GetTopicAsync<T>` negotiates `TopicService` v1 on a separate stream. It uses the session's endpoint, scope, TLS and POF settings. A proxy without this service can still serve cache requests. Each publisher and subscriber owns a separate stream and proxy ID. When the topic binding becomes inactive, reacquire it through the session. Dispose and reopen an interrupted subscriber. The client does not automatically reconnect a subscriber or replay a publish or commit.
+
+The [shared Topics profile](../../tests/TopicInterop/README.md) uses a paged topic, an explicit publication channel and a durable named group. An empty receive returns immediately. Receiving advances the subscriber's cursor. Commit through the delivered element to record group progress. After an interrupted receive, reopen the subscriber to resume from the group's last committed position. If a publish or commit throws `UncertainTopicOperationException`, check whether the operation took effect before retrying.
+
+```csharp
+await using var topic = await session.GetTopicAsync<long>("prices");
+await using var subscriber = await topic.CreateSubscriberAsync("analytics");
+await using var publisher = await topic.CreatePublisherAsync();
+var offer = await publisher.PublishAsync(9007199254740993L, channel: 0);
+Console.WriteLine(offer.Status);
+foreach (var element in await subscriber.ReceiveAsync(limit: 1))
+{
+    Console.WriteLine(element.Value);
+    var progress = await element.CommitAsync();
+    Console.WriteLine(progress.Status);
+}
+```
+
+The internal bindings use [Coherence CE 26.10's TopicService schema](https://github.com/oracle/coherence/blob/23a7d3199a51e074e5507decc8b27b559fc86a4e/prj/coherence-grpc/src/main/proto/topic_service_messages_v1.proto). The C# namespace ends in `.Protocol.Topic` to keep the cache and topic response enums separate.
 
 ## TLS
 

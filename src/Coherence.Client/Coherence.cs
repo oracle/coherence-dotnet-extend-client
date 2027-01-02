@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 using Oracle.Coherence.Client.Processing;
+using Oracle.Coherence.Client.Topics;
 
 namespace Oracle.Coherence.Client;
 
@@ -47,6 +48,13 @@ public interface ICoherenceSession : IAsyncDisposable
     /// <summary>Acquire or reuse a typed handle. Release it before changing its types.</summary>
     Task<INamedCache<TKey, TValue>> GetCacheAsync<TKey, TValue>(
         string name, CancellationToken cancellationToken = default) where TKey : notnull;
+
+    /// <summary>Acquire a shared typed topic. Dispose it before changing its value type.</summary>
+    /// <remarks>Topic negotiation is separate from cache access and may be unavailable.</remarks>
+    Task<INamedTopic<T>> GetTopicAsync<T>(string name, CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled<INamedTopic<T>>(cancellationToken)
+            : Task.FromException<INamedTopic<T>>(new NotSupportedException("This session does not support topics."));
 }
 
 /// <summary>A cache entry, distinguishing a missing mapping from a stored null or default.</summary>
