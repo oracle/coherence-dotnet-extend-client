@@ -132,6 +132,8 @@ internal interface IQueryTarget
 
 internal interface IQueryTransport
 {
+    // A connection can fail a pending read before its listener is notified.
+    bool IsConnectionFailure(Exception error);
     Task<List<KeyValuePair<TKey, TValue>>> QueryAsync<TKey, TValue>(FilterDefinition filter,
         int limit, CancellationToken token) where TKey : notnull;
     IAsyncEnumerable<List<KeyValuePair<TKey, TValue>>> ScanAsync<TKey, TValue>(

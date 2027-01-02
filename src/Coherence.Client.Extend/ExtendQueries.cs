@@ -17,6 +17,9 @@ namespace Oracle.Coherence.Client.Extend;
 
 internal sealed partial class ExtendCache : IQueryTransport
 {
+    bool IQueryTransport.IsConnectionFailure(Exception error) =>
+        error is Tangosol.Net.Messaging.ConnectionException or System.Net.Sockets.SocketException or IOException;
+
     public async Task<List<KeyValuePair<TKey, TValue>>> QueryAsync<TKey, TValue>(
         FilterDefinition filter, int limit, CancellationToken token) where TKey : notnull
     {

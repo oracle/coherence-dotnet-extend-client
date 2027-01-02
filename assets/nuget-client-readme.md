@@ -236,6 +236,26 @@ Each enumeration owns its subscription. Every cache change invalidates the last 
 
 If more rows match than the bound allows, enumeration fails with `InvalidOperationException`. After an event gap, disconnection, truncate or destroy, discard the previous result. Enumerate again to obtain a fresh registration and complete result. Reacquire a destroyed cache first. The client makes no event replay or transactional snapshot guarantee.
 
+### Keeping a query view current
+
+For a small result that should refresh in the background and recover from listener gaps, open a recovering view explicitly.
+
+```csharp
+await using var replenishment = await stock.OpenRecoveringQueryAsync(
+    Extractors.Identity<long>().LessThan(10L), maxResults: 100, maxRecoveries: 3,
+    comparison: (a, b) => a.Value.CompareTo(b.Value),
+    eventCapacity: 512, cancellationToken: cancellationToken);
+
+var current = await replenishment.GetSnapshotAsync(cancellationToken);
+Console.WriteLine($"{current.Count} items need replenishment");
+```
+
+Opening waits for an acknowledged listener and the first complete result. Every observed change invalidates the result. During a refresh or a gap, `IsReady` is false and `GetSnapshotAsync` waits for a fresh result. Cancelling that wait leaves the view running. Already returned snapshots are historical. Treat keys and values as immutable. Notifications can lag writes, so read directly from the cache when you need a new server read.
+
+A disconnect or truncate requires a new acknowledged listener before querying again. A local buffer overflow can rejoin an existing healthy registration shared by other subscribers. Each rebuild uses a fresh subscription and queries current storage. It never replays missed events or writes. `RecoveryCount` counts attempts against the view's lifetime `maxRecoveries` budget. Normal refreshes do not consume that budget.
+
+A failed registration, query error, result limit violation, destroyed cache or gap beyond the budget faults `Completion` and ends the view. Release and reacquire a destroyed cache before opening another view. Disposing the active view stops its observer, reports listener removal failures and leaves the cache usable. The original `WatchQueryAsync` stream still ends on a gap.
+
 ### Processing one entry
 
 Use `InvokeAsync` to read a projection or update an existing counter on its storage member. Both providers use the same Java entry processors.

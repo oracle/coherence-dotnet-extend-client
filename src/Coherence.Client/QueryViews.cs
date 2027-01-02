@@ -31,9 +31,56 @@ public static class QueryViews
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResults);
         ArgumentOutOfRangeException.ThrowIfEqual(maxResults, int.MaxValue);
         await using var subscription = await cache.SubscribeAsync(eventCapacity, cancellationToken).ConfigureAwait(false);
+        await foreach (var rows in ObserveAsync(cache, filter, maxResults, comparison, subscription,
+                           null, cancellationToken).ConfigureAwait(false))
+        {
+            yield return rows;
+        }
+    }
+
+    /// <summary>Register a listener and load the first complete query result before returning.</summary>
+    /// <remarks>
+    /// The view refreshes in the background. After a listener gap it can resubscribe and rebuild
+    /// up to <paramref name="maxRecoveries"/> times over its lifetime. A failed registration,
+    /// failed query, destroyed cache or exhausted budget ends the view. Cancellation affects opening
+    /// only. Dispose the view to stop it without releasing the cache.
+    /// </remarks>
+    public static async Task<RecoveringQueryView<TKey, TValue>> OpenRecoveringQueryAsync<TKey, TValue>(
+        this INamedCache<TKey, TValue> cache, Filter<TValue> filter, int maxResults, int maxRecoveries,
+        Comparison<KeyValuePair<TKey, TValue>>? comparison = null, int eventCapacity = 256,
+        CancellationToken cancellationToken = default) where TKey : notnull
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(filter);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResults);
+        ArgumentOutOfRangeException.ThrowIfEqual(maxResults, int.MaxValue);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRecoveries);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(eventCapacity);
+        cancellationToken.ThrowIfCancellationRequested();
+        var view = new RecoveringQueryView<TKey, TValue>(cache, filter, maxResults, maxRecoveries,
+            comparison, eventCapacity);
+        try
+        {
+            await view.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            return view;
+        }
+        catch
+        {
+            await view.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal static async IAsyncEnumerable<IReadOnlyList<KeyValuePair<TKey, TValue>>> ObserveAsync<TKey, TValue>(
+        INamedCache<TKey, TValue> cache, Filter<TValue> filter, int maxResults,
+        Comparison<KeyValuePair<TKey, TValue>>? comparison, CacheSubscription<TKey, TValue> subscription,
+        Action? invalidate, [EnumeratorCancellation] CancellationToken cancellationToken) where TKey : notnull
+    {
         var changes = subscription.Invalidations;
         while (changes != null && !subscription.Completion.IsCompleted)
         {
+            // Revoke a maintained result before removing any pending invalidations.
+            invalidate?.Invoke();
             // This private subscriber only needs an invalidation signal. Coalesce a burst
             // without decoding keys or values outside the query's result set.
             while (changes.TryRead(out _))
