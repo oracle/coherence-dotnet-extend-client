@@ -83,22 +83,27 @@ public sealed class Filter<TValue>
     internal Filter(FilterDefinition definition) => Definition = definition;
     internal FilterDefinition Definition { get; }
 
+    // Java recognizes routing constraints only at the root of the predicate tree.
+    internal FilterDefinition Predicate => Definition is PartitionSelection
+        ? throw new InvalidOperationException("Combine predicates before selecting partitions.")
+        : Definition;
+
     /// <summary>Match entries satisfying this predicate and the other predicate.</summary>
     public Filter<TValue> And(Filter<TValue> other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        return new(new Conjunction(Definition, other.Definition));
+        return new(new Conjunction(Predicate, other.Predicate));
     }
 
     /// <summary>Match entries satisfying either predicate.</summary>
     public Filter<TValue> Or(Filter<TValue> other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        return new(new Disjunction(Definition, other.Definition));
+        return new(new Disjunction(Predicate, other.Predicate));
     }
 
     /// <summary>Reverse the predicate.</summary>
-    public Filter<TValue> Not() => new(new Negation(Definition));
+    public Filter<TValue> Not() => new(new Negation(Predicate));
 }
 
 // Keep protocol and serializer dependencies in the adapters. Build a fresh

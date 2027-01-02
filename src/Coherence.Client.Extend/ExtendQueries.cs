@@ -10,6 +10,7 @@ using Oracle.Coherence.Client.Processing;
 using Oracle.Coherence.Client.Query;
 using Tangosol.Net.Messaging.Impl;
 using Tangosol.Net.Messaging.Impl.NamedCache;
+using Tangosol.Net.Partition;
 using Tangosol.Util;
 using Tangosol.Util.Filter;
 
@@ -24,7 +25,7 @@ internal sealed partial class ExtendCache : IQueryTransport
         FilterDefinition filter, int limit, CancellationToken token) where TKey : notnull
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
-        var predicate = new LimitFilter(CacheQueries.Create(filter), limit);
+        var predicate = CreateQueryFilter(filter, limit);
         var response = await QueryBatchAsync(endpoint, predicate, null, token).ConfigureAwait(false);
         if (response.Cookie != null)
         {
@@ -50,6 +51,28 @@ internal sealed partial class ExtendCache : IQueryTransport
             yield return ReadEntries<TKey, TValue>(endpoint, response, maxTransferRows, token);
         }
         while (cookie != null);
+    }
+
+    private static IFilter CreateQueryFilter(FilterDefinition filter, int? limit = null)
+    {
+        var selection = filter as PartitionSelection;
+        IFilter predicate = CacheQueries.Create(selection?.Inner ?? filter);
+        if (limit is int count)
+        {
+            predicate = new LimitFilter(predicate, count);
+        }
+        if (selection == null)
+        {
+            return predicate;
+        }
+
+        // Java's ViewMap checks the partition mask before looking for a LimitFilter.
+        var partitions = new PartitionSet(selection.Count);
+        foreach (int id in selection.Selected)
+        {
+            partitions.Add(id);
+        }
+        return new PartitionedFilter(predicate, partitions);
     }
 
     private static async Task<NamedCachePartialResponse> QueryBatchAsync(
@@ -92,7 +115,7 @@ internal sealed partial class ExtendCache : IQueryTransport
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
         var request = (AggregateFilterRequest)endpoint.Channel.MessageFactory.CreateMessage(AggregateFilterRequest.TYPE_ID);
         request.Aggregator = CacheAggregators.Create(kind);
-        request.Filter = CacheQueries.Create(filter);
+        request.Filter = CreateQueryFilter(filter);
         var result = await SendAsync(endpoint, request, false, token).ConfigureAwait(false);
         return result is Binary ? endpoint.Cache.FromBinaryConverter.Convert(result) : result;
     }

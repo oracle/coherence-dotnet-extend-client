@@ -16,6 +16,8 @@ internal static class CacheQueryInterop
 {
     internal static async Task VerifyAsync(ICoherenceSession extend, ICoherenceSession grpc)
     {
+        await PartitionQueries.VerifyAsync(extend, grpc);
+        await PartitionQueries.VerifyAsync(grpc, extend);
         await QueryScan.VerifyAsync(grpc);
         await RegexQueryChecks.VerifyAsync(grpc);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
