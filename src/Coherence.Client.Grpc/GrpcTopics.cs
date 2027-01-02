@@ -323,7 +323,10 @@ internal sealed partial class GrpcTopic(string name, GrpcConnection owner,
                         throw new InvalidDataException("Invalid topic element.");
                     }
                     object? value = codec.Deserialize(PofBinary.Unwrap(item.Value.Span, out _));
-                    deliveries.Add(new TopicDelivery(item.Channel, Position(item.Position), value, call.AtReply));
+                    deliveries.Add(new TopicDelivery(item.Channel, Position(item.Position), value, call.AtReply)
+                    {
+                        Timestamp = PublishedAt(item)
+                    });
                 }
                 return deliveries;
             }
@@ -333,6 +336,18 @@ internal sealed partial class GrpcTopic(string name, GrpcConnection owner,
                 // Continuing on this subscriber could silently skip those values.
                 stream.RetireSubscriber(error);
                 throw;
+            }
+        }
+
+        private static DateTimeOffset? PublishedAt(Wire.TopicElement item)
+        {
+            try
+            {
+                return item.Timestamp?.ToDateTimeOffset();
+            }
+            catch (InvalidOperationException error)
+            {
+                throw new InvalidDataException("Invalid topic element timestamp.", error);
             }
         }
 

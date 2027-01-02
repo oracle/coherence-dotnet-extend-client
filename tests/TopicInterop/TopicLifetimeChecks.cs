@@ -15,6 +15,7 @@ internal static class TopicLifetimeChecks
     {
         await CheckRecoveryAsync();
         await CheckControlsAsync();
+        await CheckTimestampSeekAsync();
         // A provider that completes an open after cancellation must not orphan a resource.
         var pending = new TaskCompletionSource<ITopicTransport>(TaskCreationOptions.RunContinuationsAsynchronously);
         var late = new Probe();
@@ -91,7 +92,7 @@ internal static class TopicLifetimeChecks
 
     private static async Task CheckControlsAsync()
     {
-        var first = new Probe { SupportsSeek = true };
+        var first = new Probe { SupportsSeek = true, SupportsTimestampSeek = true };
         var next = new Probe();
         var queue = new Queue<Probe>([first, next]);
         await using var session = new CoherenceSession(new Session(() => Task.FromResult<ITopicTransport>(queue.Dequeue())));
@@ -99,7 +100,10 @@ internal static class TopicLifetimeChecks
         await using var reader = await session.OpenRecoveringSubscriberAsync<long>("positions", options, 1);
         var delivery = (await reader.ReceiveFromChannelAsync(1)).Single();
         Check(reader.Mode == TopicSubscriberMode.Full && await reader.CanSeekAsync(1), "Missing seek capability");
+        Check(await reader.CanSeekByTimestampAsync(1), "Missing timestamp capability");
         first.Owned = [0];
+        Check(!await reader.CanSeekByTimestampAsync(1), "Advertised timestamp seek after ownership loss");
+        await Reject<InvalidOperationException>(() => reader.SeekAsync(1, DateTimeOffset.UnixEpoch));
         Check(!await reader.CanSeekAsync(1), "Seek was advertised after ownership loss");
         await Reject<InvalidOperationException>(() => reader.SeekAsync(1, delivery.Position));
         await Reject<InvalidOperationException>(() => reader.ReceiveFromChannelAsync(1));
@@ -115,6 +119,8 @@ internal static class TopicLifetimeChecks
         await Reject<NotSupportedException>(() => reader.SeekAsync(1, replacement.Position));
         Check(next.Seeks == 0, "Seek was sent to a replacement without support");
         next.SupportsSeek = true;
+        Check(!await reader.CanSeekByTimestampAsync(1), "New binding inherited timestamp support");
+        await Reject<NotSupportedException>(() => reader.SeekAsync(1, DateTimeOffset.UnixEpoch));
         next.LoseSeek = true;
         await Reject<UncertainTopicOperationException>(() => reader.SeekAsync(1, replacement.Position));
         await Reject<InvalidOperationException>(() => replacement.CommitAsync());
@@ -127,6 +133,56 @@ internal static class TopicLifetimeChecks
         Check(error.InnerException is InvalidDataException && inconsistent.Seeks == 1 && !await check.CanSeekAsync(1),
             "An acknowledged rewind left committed progress ahead of the cursor");
         Console.WriteLine("Verified per-binding seek capability, ownership, cancellation and lost seek confirmation.");
+    }
+
+    private static async Task CheckTimestampSeekAsync()
+    {
+        var probe = new Probe { SupportsSeek = true, SupportsTimestampSeek = true };
+        await using var session = new CoherenceSession(new Session(() => Task.FromResult<ITopicTransport>(probe)));
+        var options = new TopicSubscriberOptions { Group = "group", Mode = TopicSubscriberMode.Full };
+        await using var reader = await session.OpenRecoveringSubscriberAsync<long>("clock", options, 1);
+        var time = DateTimeOffset.UnixEpoch.AddDays(1);
+        var earlier = time.AddTicks(-1);
+        var tail = new TopicPosition(3, 2);
+        Check(await reader.SeekAsync(1, time) == null, "Empty channel had a seek result");
+        probe.Tail = tail;
+        await Reject<InvalidDataException>(() => reader.SeekAsync(1, time));
+        probe.Peek = new TopicDelivery(1, tail, 1L);
+        await Reject<InvalidDataException>(() => reader.SeekAsync(1, time));
+        probe.Peek = new TopicDelivery(0, tail, 1L) { Timestamp = time };
+        await Reject<InvalidDataException>(() => reader.SeekAsync(1, time));
+        probe.Peek = new TopicDelivery(1, tail, 1L) { Timestamp = time };
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        await Reject<OperationCanceledException>(() => reader.SeekAsync(1, earlier, cancellation.Token));
+        Check(probe.Seeks == 0 && await reader.CanSeekByTimestampAsync(1), "Preflight moved or retired the cursor");
+
+        var receipt = (await reader.ReceiveFromChannelAsync(1)).Single();
+        var unaffected = (await reader.ReceiveFromChannelAsync(0)).Single();
+        Check(await reader.SeekAsync(1, time) == tail && probe.Seeks == 1 && probe.SoughtTime == null,
+            "Tail equality sent a timestamp seek or repeated the request");
+        Check((await receipt.CommitAsync()).Status == TopicCommitStatus.Rejected, "Old receipt committed past seek");
+        probe.CanCommit = unaffected.Position;
+        Check((await unaffected.CommitAsync()).Status == TopicCommitStatus.Committed, "Lost a separate channel receipt");
+        Check(await reader.SeekAsync(1, time.AddDays(1)) == tail && probe.Seeks == 2 && probe.SoughtTime == null,
+            "Future timestamp skipped the observed tail");
+        await reader.SeekAsync(1, earlier);
+        Check(probe.SoughtTime == earlier && probe.Seeks == 3, "Lost precision or repeated a timestamp seek");
+        probe.LoseSeek = true;
+        await Reject<UncertainTopicOperationException>(() => reader.SeekAsync(1, earlier));
+        Check(probe.Seeks == 4 && reader.RecoveryCount == 0 && !await reader.CanSeekByTimestampAsync(1),
+            "Replayed an uncertain timestamp seek or retained its cursor");
+        await Reject<InvalidOperationException>(() => reader.ReceiveAsync());
+        var lost = new Probe
+        {
+            SupportsSeek = true, SupportsTimestampSeek = true, Tail = tail, Peek = probe.Peek, MissingPosition = true
+        };
+        await using var other = new CoherenceSession(new Session(() => Task.FromResult<ITopicTransport>(lost)));
+        await using var reader2 = await other.OpenRecoveringSubscriberAsync<long>("clock", options, 1);
+        var error = await Reject<UncertainTopicOperationException>(() => reader2.SeekAsync(1, earlier));
+        Check(error.InnerException is InvalidDataException && lost.Seeks == 1 && !await reader2.CanSeekAsync(1),
+            "Treated a missing reply position after a populated tail as an empty channel");
+        Console.WriteLine("Verified timestamp preflight, stale receipts, capability changes and lost confirmation.");
     }
 
     private static async Task CheckRecoveryAsync()
@@ -268,9 +324,38 @@ internal static class TopicLifetimeChecks
         internal bool LoseSeek;
         internal int Seeks;
         public bool SupportsSeek { get; set; }
+        public bool SupportsTimestampSeek { get; set; }
+        internal TopicPosition? Tail;
+        internal TopicDelivery? Peek;
+        internal DateTimeOffset? SoughtTime;
+        internal TopicPosition? CanCommit;
+        internal bool MissingPosition;
+        public Task<IReadOnlyDictionary<int, TopicPosition>> GetTailsAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyDictionary<int, TopicPosition>>(Tail == null
+                ? new Dictionary<int, TopicPosition>() : new Dictionary<int, TopicPosition> { [1] = Tail });
+        }
+
+        public Task<TopicDelivery?> PeekAsync(int channel, TopicPosition position, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(channel == 1 && position == Tail, "Peek did not target the observed channel tail");
+            return Task.FromResult(Peek);
+        }
 
         public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token) =>
             Task.FromResult<IReadOnlyList<int>>(Owned);
+
+        public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(channel == 1, "Timestamp seek targeted the wrong channel");
+            SoughtTime = timestamp;
+            ++Seeks;
+            if (LoseSeek) throw new UncertainTopicOperationException("seek", new IOException("Lost confirmation"));
+            return Task.FromResult<TopicPosition?>(MissingPosition ? null : new TopicPosition(3, 1));
+        }
 
         public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token)
         {
@@ -296,7 +381,9 @@ internal static class TopicLifetimeChecks
         public Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token) => Task.FromResult(false);
 
         public Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token) =>
-            throw new InvalidDataException("Unexpected commit");
+            delivery.Position == CanCommit
+                ? Task.FromResult(new TopicCommitResult(TopicCommitStatus.Committed))
+                : throw new InvalidDataException("Unexpected commit");
 
         public async Task<TopicPublishResult> PublishAsync(int channel, object value, CancellationToken token)
         {

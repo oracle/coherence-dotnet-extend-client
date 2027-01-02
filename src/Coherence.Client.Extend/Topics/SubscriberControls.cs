@@ -99,7 +99,10 @@ internal sealed partial class ExtendTopic
                         {
                             throw new InvalidDataException("Invalid Extend topic position entry.");
                         }
-                        if (IsUnset(position))
+                        // Polling an empty channel can create its first page
+                        // with a tail of -1. There is still no element to peek.
+                        if (IsUnset(position) || request == TopicRequest.GetTails &&
+                            position is { Page: >= 0, Offset: -1 })
                         {
                             continue;
                         }
@@ -187,26 +190,57 @@ internal sealed partial class ExtendTopic
                 ? owner : throw new InvalidOperationException("Subscriber channel ownership changed before dispatch.");
         }
 
-        public Task<TopicPosition> SeekAsync(int index, TopicPosition position, CancellationToken token)
+        public bool SupportsTimestampSeek => SupportsSeek;
+
+        public Task<TopicPosition?> SeekAsync(int index, DateTimeOffset timestamp, CancellationToken token) =>
+            SendSeekAsync(index, TopicWire.Instant.From(timestamp), token);
+
+        public async Task<TopicPosition> SeekAsync(int index, TopicPosition position, CancellationToken token) =>
+            await SendSeekAsync(index, position, token).ConfigureAwait(false)
+            ?? throw new UncertainTopicOperationException("seek", new InvalidDataException("Missing Extend seek position."));
+
+        private Task<TopicPosition?> SendSeekAsync(int index, object target, CancellationToken token)
         {
             receiver.CheckOpen();
-            if (!SupportsSeek)
+            bool byTime = target is TopicWire.Instant;
+            if (!(byTime ? SupportsTimestampSeek : SupportsSeek))
             {
-                throw new NotSupportedException("Position seek requires a full Extend subscriber.");
+                throw new NotSupportedException("Seek requires a full Extend subscriber.");
             }
             var owner = RequireOwner(index);
-            return TopicRequest.SendAsync(channel, TopicRequest.Seek,
-                w => w.WriteDictionary(11, new Hashtable { [index] = position }), r =>
+            return TopicRequest.SendAsync<TopicPosition?>(channel, TopicRequest.Seek, w =>
+            {
+                var targets = new Hashtable { [index] = target };
+                if (byTime)
                 {
-                    if (r.Assignment?.Owner(index) != owner ||
-                        r.Result is not IDictionary { Count: 1 } map ||
-                        map[index] is not TopicWire.SeekResult { Head: { } head, Position: { } actual } ||
-                        !IsBoundary(head) || !IsBoundary(actual))
-                    {
-                        throw new InvalidDataException("Unconfirmed Extend seek position or channel ownership.");
-                    }
-                    return actual;
-                }, token, "seek");
+                    w.WriteDictionary(12, targets, typeof(int), typeof(TopicWire.Instant));
+                }
+                else
+                {
+                    w.WriteDictionary(11, targets);
+                }
+            }, r => ReadSeekResult(r, index, owner, byTime), token, "seek");
+        }
+
+        private static TopicPosition? ReadSeekResult(TopicReply reply, int index, object owner, bool byTime)
+        {
+            if (reply.Assignment?.Owner(index) != owner || reply.Result is not IDictionary map)
+            {
+                throw new InvalidDataException("Unconfirmed Extend seek position or channel ownership.");
+            }
+            if (byTime && map.Count == 0) return null;
+            if (map.Count != 1 ||
+                map[index] is not TopicWire.SeekResult { Head: { } head, Position: { } actual } || !IsBoundary(head))
+            {
+                throw new InvalidDataException("Invalid Extend seek result.");
+            }
+            // A timestamp match at the start of page zero has a negative predecessor.
+            bool beforeFirst = byTime && head is { Page: 0, Offset: 0 } && actual is { Page: -1, Offset: int.MaxValue };
+            if (!IsBoundary(actual) && !beforeFirst)
+            {
+                throw new InvalidDataException("Invalid Extend seek position.");
+            }
+            return actual;
         }
     }
 }

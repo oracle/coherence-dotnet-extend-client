@@ -8,6 +8,7 @@ using System.Collections;
 
 using Oracle.Coherence.Client.Topics;
 using Tangosol.IO.Pof;
+using Tangosol.Net;
 using Tangosol.Net.Messaging;
 using Tangosol.Net.Messaging.Impl;
 
@@ -111,7 +112,7 @@ internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Reque
                 receiver.Close();
                 await Task.Run(channel.Close, CancellationToken.None).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
-            if (mutation != null && !sent.HasFailureResponse)
+            if (mutation != null && (!sent.HasFailureResponse || e is RequestIncompleteException))
             {
                 throw new UncertainTopicOperationException(mutation, e);
             }

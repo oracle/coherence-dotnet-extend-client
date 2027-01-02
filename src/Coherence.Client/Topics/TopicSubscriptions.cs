@@ -87,6 +87,12 @@ public static class TopicSubscriptions
         public Task<bool> CanSeekAsync(int channel, CancellationToken cancellationToken = default) =>
             RunAsync(ct => _current.CanSeekAsync(channel, ct), cancellationToken);
 
+        public Task<bool> CanSeekByTimestampAsync(int channel, CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.CanSeekByTimestampAsync(channel, ct), cancellationToken);
+
+        public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
+            RunAsync(ct => _current.SeekAsync(channel, timestamp, ct), cancellationToken);
+
         public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default) =>
             RunAsync(ct => _current.SeekAsync(channel, position, ct), cancellationToken);
 

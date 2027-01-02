@@ -26,6 +26,7 @@ public interface INamedTopic<T> : IAsyncDisposable
     Task EnsureSubscriberGroupAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Get the number of messages not yet committed by a named group across all channels.</summary>
+    /// <remarks>After a rewind some servers can report a stale count. Check committed positions and delivery to confirm progress.</remarks>
     Task<long> GetRemainingMessagesAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Close local subscribers in this group and delete its progress for all clients.</summary>
@@ -109,6 +110,10 @@ public interface ITopicSubscriber<T> : IAsyncDisposable
     /// <summary>Check whether the current reader can seek on this channel. Ownership can change after the check.</summary>
     Task<bool> CanSeekAsync(int channel, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
+    /// <summary>Check whether this full subscriber can seek by publication time on the given channel.</summary>
+    /// <remarks>Ownership and provider capabilities can change after the check.</remarks>
+    Task<bool> CanSeekByTimestampAsync(int channel, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
     /// <summary>Move the full subscriber to the element after the given position and return the server's seek position.</summary>
     /// <remarks>
     /// Check CanSeekAsync for this reader and channel. A successful seek invalidates earlier deliveries on
@@ -117,6 +122,17 @@ public interface ITopicSubscriber<T> : IAsyncDisposable
     /// </remarks>
     /// <exception cref="UncertainTopicOperationException">The server may have moved the cursor. Reopen and reconcile progress.</exception>
     Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <summary>Resume at the first retained element published strictly after the specified instant.</summary>
+    /// <returns>The server's seek position, or null if the channel has no tail and the cursor was unchanged.</returns>
+    /// <remarks>
+    /// Uses server publication time. At or beyond the observed tail, the next publication remains eligible
+    /// even if its timestamp is earlier than the requested time. Seeking invalidates previous deliveries on
+    /// this channel and can rewind group progress. Concurrent expiry can prevent a seek.
+    /// </remarks>
+    /// <exception cref="UncertainTopicOperationException">The server may have moved the cursor. Reopen and reconcile progress.</exception>
+    Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     /// <summary>Receive up to the specified limit from one owned channel using the full protocol.</summary>
@@ -159,6 +175,9 @@ public sealed class TopicElement<T>
 
     /// <summary>The opaque position within this channel.</summary>
     public TopicPosition Position { get; }
+
+    /// <summary>The server publication time in UTC, if supplied by the provider.</summary>
+    public DateTimeOffset? Timestamp { get; internal init; }
 
     /// <summary>Ask the original subscriber whether this position is committed on its channel.</summary>
     public Task<bool> IsCommittedAsync(CancellationToken cancellationToken = default) =>
