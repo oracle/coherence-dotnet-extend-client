@@ -28,6 +28,7 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
     private Task _writer = Task.CompletedTask;
     private Task _heartbeats = Task.CompletedTask;
     private Exception? _failure;
+    private bool _disconnected;
     private long _nextId;
 
     // A bulk read can return at most one row per requested key. A bulk write
@@ -111,6 +112,7 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
 
     internal InitResponse Negotiated { get; private set; } = new();
     internal bool IsOpen => Volatile.Read(ref _failure) == null;
+    internal bool IsDisconnected => Volatile.Read(ref _disconnected);
 
     // IDs are meaningful only on the stream that issued them. Java allocates
     // a new proxy on every EnsureCache, even for the same cache name.
@@ -329,7 +331,7 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
         }
         catch (Exception error)
         {
-            Stop(error);
+            Stop(error, disconnected: error is RpcException { StatusCode: StatusCode.Unavailable } or EndOfStreamException);
         }
     }
 
@@ -360,11 +362,11 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
                 }
                 Receive(response);
             }
-            Stop(new EndOfStreamException("The gRPC proxy closed the response stream."));
+            Stop(new EndOfStreamException("The gRPC proxy closed the response stream."), disconnected: true);
         }
         catch (Exception error)
         {
-            Stop(error);
+            Stop(error, disconnected: error is RpcException { StatusCode: StatusCode.Unavailable } or EndOfStreamException);
         }
     }
 
@@ -447,7 +449,7 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
         }
     }
 
-    private void Stop(Exception reason)
+    private void Stop(Exception reason, bool disconnected = false)
     {
         lock (_gate)
         {
@@ -455,6 +457,9 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
             {
                 return;
             }
+            // Only the original reader/writer can report a lost transport.
+            // A malformed delivery, local cancellation or peer destroy is terminal.
+            Volatile.Write(ref _disconnected, disconnected && _topic is not { Retired: true });
             Volatile.Write(ref _failure, reason);
             _outgoing.Writer.TryComplete();
             foreach (var pending in _pending.Values)
