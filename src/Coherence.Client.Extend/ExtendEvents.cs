@@ -6,6 +6,7 @@
  */
 using Oracle.Coherence.Client.Events;
 using Tangosol.Net.Impl;
+using Tangosol.Net.Messaging.Impl;
 using Tangosol.Net.Messaging.Impl.NamedCache;
 using Tangosol.Util.Filter;
 
@@ -67,7 +68,8 @@ internal sealed partial class ExtendCache : ICacheEventTransport
 
         public async ValueTask DisposeAsync()
         {
-            if (!listener.Shutdown.IsCancellationRequested && endpoint.Channel.IsOpen)
+            // A close can wake subscribers before the channel clears IsOpen.
+            if (!listener.Shutdown.IsCancellationRequested && endpoint.Channel is Channel { IsOpen: true, Closing: null })
             {
                 await ChangeAsync(false).ConfigureAwait(false);
             }

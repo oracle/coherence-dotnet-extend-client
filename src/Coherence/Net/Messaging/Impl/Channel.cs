@@ -467,6 +467,15 @@ namespace Tangosol.Net.Messaging.Impl
             IReceiver  receiver           = Receiver;
             bool       closeReceiver      = false;
 
+            // A failed query can immediately resubscribe while a sibling still
+            // owns the old registration. Retire the typed listener before any
+            // request wakes up. Classic receiver callbacks stay outside the lock.
+            if (receiver is RemoteNamedCache { EventObserver: { } observer } cache)
+            {
+                cache.EventObserver = null;
+                observer.OnClosed();
+            }
+
             using (BlockingLock l = BlockingLock.Lock(requestStatusArray.SyncRoot))
             {
                 Exception eStatus = e ?? new ConnectionException("channel closed", Connection);
