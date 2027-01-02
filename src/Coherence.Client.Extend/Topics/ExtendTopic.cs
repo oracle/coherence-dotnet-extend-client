@@ -23,6 +23,7 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
     private readonly TopicReceiver _receiver = new();
     private IChannel _service = null!;
     private IChannel _topic = null!;
+    private TopicControls _controls = null!;
 
     private ExtendTopic(string name, IPrincipal? principal)
     {
@@ -75,6 +76,7 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
             var uri = await TopicRequest.SendAsync(topic._service, TopicRequest.EnsureTopic, w => w.WriteString(1, name),
                 r => (string)r.Result, token).ConfigureAwait(false);
             topic._topic = await topic.AcceptAsync(uri, topic._receiver, token).ConfigureAwait(false);
+            topic._controls = new TopicControls(name, topic._service, topic._topic, topic._receiver);
             return topic;
         }
         catch (Exception e)
@@ -134,9 +136,27 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
         return WithPrincipalAsync(() => _service.Connection.AcceptChannel(uri, receiver, _principal), token);
     }
 
+    public bool IsActive => _controls.IsActive;
+
+    public Task<int> GetChannelCountAsync(CancellationToken token) => _controls.GetChannelCountAsync(token);
+
+    public Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken token) =>
+        _controls.GetSubscriberGroupsAsync(token);
+
+    public Task EnsureSubscriberGroupAsync(string group, CancellationToken token) =>
+        _controls.EnsureSubscriberGroupAsync(group, token);
+
+    public Task DestroySubscriberGroupAsync(string group, CancellationToken token) =>
+        _controls.DestroySubscriberGroupAsync(group, token);
+
+    public Task<long> GetRemainingMessagesAsync(string group, CancellationToken token) =>
+        _controls.GetRemainingMessagesAsync(group, token);
+
+    public Task DestroyAsync(CancellationToken token) => _controls.DestroyAsync(token);
+
     public async Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token)
     {
-        _receiver.CheckOpen();
+        _controls.CheckOpen();
         var result = await TopicRequest.SendAsync(_service, TopicRequest.EnsurePublisher, w => w.WriteString(1, _name),
             r => (object[])r.Result, token).ConfigureAwait(false);
         if (result is not [string uri, long, long batchBytes, int count] || batchBytes <= 0 || count <= 0)
@@ -150,7 +170,7 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
 
     public async Task<ISubscriberTransport> OpenSubscriberAsync(string group, CancellationToken token)
     {
-        _receiver.CheckOpen();
+        _controls.CheckOpen();
         var result = await TopicRequest.SendAsync(_service, TopicRequest.EnsureSimpleSubscriber, w =>
         {
             w.WriteString(1, _name);
@@ -178,7 +198,7 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
         }
     }));
 
-    private sealed class Publisher(IChannel channel, TopicReceiver receiver, long batchBytes, int count)
+    internal sealed class Publisher(IChannel channel, TopicReceiver receiver, long batchBytes, int count)
         : IPublisherTransport
     {
         public Task<TopicPublishResult> PublishAsync(int index, object value, CancellationToken token)

@@ -35,9 +35,9 @@ A missing mapping has `Found == false`. A stored null has `Found == true` and a 
 
 ## Topics
 
-`GetTopicAsync<T>` negotiates `TopicService` v1 on a separate stream. It uses the session's endpoint, scope, TLS and POF settings. A proxy without this service can still serve cache requests. Each publisher and subscriber owns a separate stream and proxy ID. Dispose failed handles before reopening them. The client does not automatically reconnect a subscriber or replay a publish or commit.
+`GetTopicAsync<T>` negotiates `TopicService` v1 on a separate stream. It uses the session's endpoint, scope, TLS and POF settings. A proxy without this service can still serve cache requests. Each publisher and subscriber owns a separate stream and proxy ID. When the topic binding becomes inactive, reacquire it through the session. Dispose and reopen an interrupted subscriber. The client does not automatically reconnect a subscriber or replay a publish or commit.
 
-The initial profile uses a paged topic, an explicit publication channel and a durable named group. An empty receive returns immediately. Receiving advances the subscriber's cursor. Commit through the delivered element to record group progress. After an interrupted receive, reopen the subscriber to resume from the group's last committed position. If a publish or commit throws `UncertainTopicOperationException`, check whether the operation took effect before retrying.
+The [shared Topics profile](../../tests/TopicInterop/README.md) uses a paged topic, an explicit publication channel and a durable named group. An empty receive returns immediately. Receiving advances the subscriber's cursor. Commit through the delivered element to record group progress. After an interrupted receive, reopen the subscriber to resume from the group's last committed position. If a publish or commit throws `UncertainTopicOperationException`, check whether the operation took effect before retrying.
 
 ```csharp
 await using var topic = await session.GetTopicAsync<long>("prices");

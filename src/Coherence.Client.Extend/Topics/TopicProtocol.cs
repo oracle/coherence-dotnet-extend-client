@@ -45,11 +45,17 @@ internal sealed class TopicProtocol : Protocol
 internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Request
 {
     // TopicService v1
+    internal const int GetChannelCount = 1;
+    internal const int DestroyTopic = 3;
     internal const int EnsureTopic = 5;
+    internal const int GetSubscriberGroups = 6;
     internal const int EnsurePublisher = 8;
     internal const int EnsureSimpleSubscriber = 12;
 
     // NamedTopic v1
+    internal const int GetRemainingMessages = 1;
+    internal const int EnsureSubscriberGroup = 2;
+    internal const int DestroySubscriberGroup = 3;
     internal const int Publish = 7;
     internal const int GetOwnedChannels = 13;
     internal const int Commit = 17;
@@ -96,7 +102,7 @@ internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Reque
                 // its caller never saw the rows. Force an explicit reopen at
                 // the durable commit point. Keep the original exception.
                 receiver.Close();
-                await Task.Run(channel.Close).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await Task.Run(channel.Close, CancellationToken.None).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
             throw;
         }
@@ -187,6 +193,7 @@ internal sealed class TopicReceiver : IReceiver
     private volatile TopicAssignment _current = new();
     private volatile bool _closed;
     internal TopicAssignment Current => _current;
+    internal bool IsActive => !_closed;
 
     internal void Assign(IEnumerable<int> channels) => _current = new TopicAssignment(_current, channels);
 

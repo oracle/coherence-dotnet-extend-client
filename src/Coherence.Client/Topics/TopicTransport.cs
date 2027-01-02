@@ -14,6 +14,13 @@ internal interface ITopicSessionTransport
 
 internal interface ITopicTransport : IAsyncDisposable
 {
+    bool IsActive { get; }
+    Task<int> GetChannelCountAsync(CancellationToken token);
+    Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken token);
+    Task EnsureSubscriberGroupAsync(string group, CancellationToken token);
+    Task DestroySubscriberGroupAsync(string group, CancellationToken token);
+    Task<long> GetRemainingMessagesAsync(string group, CancellationToken token);
+    Task DestroyAsync(CancellationToken token);
     Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token);
     Task<ISubscriberTransport> OpenSubscriberAsync(string group, CancellationToken token);
 }

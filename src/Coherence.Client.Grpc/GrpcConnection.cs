@@ -60,9 +60,13 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
         internal ProxyResponse? Result { get; set; }
         internal bool Dispatched { get; set; }
 
-        internal Exception LostConfirmation(Exception cause) =>
-            !Dispatched || mutation == null ? cause :
-                topic != null ? new UncertainTopicOperationException(mutation, cause) : new UncertainMutationException(mutation, cause);
+        internal Exception LostConfirmation(Exception cause)
+        {
+            if (!Dispatched || mutation == null) return cause;
+            return topic != null
+                ? new UncertainTopicOperationException(mutation, cause)
+                : new UncertainMutationException(mutation, cause);
+        }
     }
 
     private GrpcConnection(ProxyService.ProxyServiceClient client, TimeSpan timeout, IDisposable? channel)
@@ -311,18 +315,13 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
                     {
                         continue;
                     }
-                    // Commit only while the assignment that issued this receipt is still current.
-                    if (pending.Topic != null && !pending.Topic.CanDispatch(_topic!.Assignment))
+                    if (pending.Topic != null && _topic!.PrepareDispatch(pending.Topic) is { } rejection)
                     {
                         _pending.Remove(id);
-                        pending.Completion.TrySetException(new TopicOwnershipLostException());
+                        pending.Completion.TrySetException(rejection);
                         continue;
                     }
                     pending.Dispatched = true;
-                    if (pending.Topic != null)
-                    {
-                        pending.Topic.Dispatched = true;
-                    }
                     request = pending.Request;
                 }
                 await _call.RequestStream.WriteAsync(request, _stop.Token).ConfigureAwait(false);
@@ -409,6 +408,8 @@ internal sealed partial class GrpcConnection : IAsyncDisposable
             }
             var terminal = response.ResponseCase switch
             {
+                ProxyResponse.ResponseOneofCase.Complete when pending.Topic?.AllowsCompletionOnly == true =>
+                    pending.Result ?? response,
                 ProxyResponse.ResponseOneofCase.Complete => pending.Responses == null ? pending.Result : response,
                 ProxyResponse.ResponseOneofCase.Init when pending.Request.Init != null => response,
                 ProxyResponse.ResponseOneofCase.Heartbeat when pending.Request.Heartbeat != null => response,

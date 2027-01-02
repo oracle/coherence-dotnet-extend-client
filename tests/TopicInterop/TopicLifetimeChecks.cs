@@ -7,6 +7,8 @@
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Topics;
 
+namespace TopicInterop;
+
 internal static class TopicLifetimeChecks
 {
     internal static async Task RunAsync()
@@ -17,7 +19,7 @@ internal static class TopicLifetimeChecks
         var session = new CoherenceSession(new Session(() => pending.Task));
         using var stop = new CancellationTokenSource();
         var opening = session.GetTopicAsync<long>("late", stop.Token);
-        stop.Cancel();
+        await stop.CancelAsync();
         pending.SetResult(late);
         await Reject<OperationCanceledException>(() => opening);
         Check(late.Closes == 1, "Cancelled open leaked its transport");
@@ -34,7 +36,7 @@ internal static class TopicLifetimeChecks
         await probe.Started.Task;
         using var cancel = new CancellationTokenSource();
         var queued = publisher.PublishAsync(2, cancellationToken: cancel.Token);
-        cancel.Cancel();
+        await cancel.CancelAsync();
         await Reject<OperationCanceledException>(() => queued);
         Check(!sent.IsCompleted, "Other caller interrupted an offer");
         var close = active.DisposeAsync().AsTask();
@@ -58,7 +60,31 @@ internal static class TopicLifetimeChecks
         await Reject<InvalidCastException>(() => reader.ReceiveAsync());
         await Reject<InvalidOperationException>(() => reader.ReceiveAsync());
         await Reject<InvalidOperationException>(() => good.CommitAsync());
-        Console.WriteLine("Verified cancelled opens, dispatch, close, reacquisition and unreadable values.");
+        // A lost destroy reply is terminal even if the original binding still looks live.
+        var original = new Probe();
+        var successor = new Probe();
+        var generations = new Queue<Probe>([original, successor]);
+        await using var lifecycle = new CoherenceSession(new Session(
+            () => Task.FromResult<ITopicTransport>(generations.Dequeue())));
+        var uncertain = await lifecycle.GetTopicAsync<long>("destroy");
+        await Reject<UncertainTopicOperationException>(() => uncertain.DestroyAsync());
+        Check(!uncertain.IsActive && original.Closes == 1, "Uncertain destroy did not retire the topic");
+        var live = await lifecycle.GetTopicAsync<long>("destroy");
+        await Reject<ObjectDisposedException>(() => uncertain.DestroyAsync());
+        Check(live.IsActive && original.Destroys == 1 && successor.Destroys == 0, "Replayed uncertain destroy");
+        // A server's lifecycle event can precede the destroy response. A second
+        // caller must wait for the reply before opening another generation.
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        successor.DestroyReply = reply;
+        generations.Enqueue(new Probe());
+        var deleting = live.DestroyAsync();
+        Check(!live.IsActive && !deleting.IsCompleted, "Expected early retirement");
+        var replacement = lifecycle.GetTopicAsync<long>("destroy");
+        Check(!replacement.IsCompleted, "Reacquired before the service confirmed destruction");
+        reply.SetResult();
+        await deleting;
+        Check((await replacement).IsActive, "Reacquisition interrupted the original destroy");
+        Console.WriteLine("Verified cancellation, unreadable values and reacquisition after uncertain or early destroy.");
     }
 
     private static async Task<T> Reject<T>(Func<Task> operation) where T : Exception
@@ -90,6 +116,25 @@ internal static class TopicLifetimeChecks
         internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Closes;
         internal int Offers;
+        internal int Destroys;
+        internal TaskCompletionSource? DestroyReply;
+        public bool IsActive { get; private set; } = true;
+        public Task<int> GetChannelCountAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task EnsureSubscriberGroupAsync(string group, CancellationToken token) => throw new NotSupportedException();
+        public Task DestroySubscriberGroupAsync(string group, CancellationToken token) => throw new NotSupportedException();
+        public Task<long> GetRemainingMessagesAsync(string group, CancellationToken token) => throw new NotSupportedException();
+        public Task DestroyAsync(CancellationToken token)
+        {
+            ++Destroys;
+            if (DestroyReply != null)
+            {
+                IsActive = false;
+                return DestroyReply.Task.WaitAsync(token);
+            }
+            throw new UncertainTopicOperationException("destroy", new IOException("Missing reply"));
+        }
+
         private int _offset;
         public Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token) =>
             Task.FromResult<IPublisherTransport>(this);

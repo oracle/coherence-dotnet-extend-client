@@ -54,7 +54,9 @@ A full LINQ provider remains outside the typed preview.
 
 The [Java interoperability fixture](../tests/TopicInterop/README.md) exercises a separate topic service through `GetTopicAsync<T>`. It targets paged topics on 15.1.1, 26.1.0, 26.10 and 27.01-SNAPSHOT over both providers. The 14.1.1 Extend and 14.1.2 Extend and gRPC controls require explicit rejection of Topics with continued cache access. The cache protocol version alone does not establish topic support.
 
-The initial profile supports explicit channels, single-value publishes, bounded receives and manual commits on a named group. Dispose and reopen a failed subscriber. An uncommitted delivery can return to a new subscriber. A lost publish or commit confirmation raises `UncertainTopicOperationException`. Check application state before retrying. Destructive group administration, seek, automatic reconnect and full-topic backpressure are still pending.
+Both transports support channel and group queries, durable group creation and deletion, explicit publication channels, bounded receives, manual commits and topic destruction. Simple named subscribers use a paged POF topic. The client does not expose anonymous subscribers, full subscriber controls or seek.
+
+`IsActive` reflects the observed local binding. After it becomes inactive, reacquire the topic from the session and create a fresh subscriber to resume from durable progress. A full topic declines an offer with `TopicPublishStatus.Full`. A dispatched mutation with a lost confirmation raises `UncertainTopicOperationException`. Reconcile the outcome before retrying. Coordinate destruction and recreation because both providers target the server topic by name.
 
 ## Qualification evidence
 

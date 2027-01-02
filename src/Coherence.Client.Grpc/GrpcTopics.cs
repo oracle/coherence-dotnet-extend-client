@@ -48,14 +48,78 @@ internal sealed partial class GrpcSession
 internal sealed class GrpcTopic(string name, GrpcConnection owner,
     Func<CancellationToken, Task<GrpcConnection>> connect, CacheCodec codec) : ITopicTransport
 {
+    public bool IsActive => owner.IsOpen && !owner.TopicRetired;
+
     public ValueTask DisposeAsync() => owner.DisposeAsync();
 
     private void CheckActive()
     {
+        if (owner.TopicRetired)
+        {
+            throw new InvalidOperationException("The gRPC topic has been retired. Acquire a new handle.");
+        }
         if (!owner.IsOpen)
         {
             throw new IOException("The gRPC topic was disconnected. Release it and acquire a new handle.");
         }
+    }
+
+    public async Task<int> GetChannelCountAsync(CancellationToken token)
+    {
+        CheckActive();
+        int count = await owner.TopicRequestAsync(Request.GetChannelCount, new StringValue { Value = name },
+            response => response.Unpack<Int32Value>().Value, token).ConfigureAwait(false);
+        CheckActive();
+        return count > 0 ? count : throw new InvalidDataException("Invalid topic channel count.");
+    }
+
+    public async Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken token)
+    {
+        CheckActive();
+        var groups = await owner.TopicRequestAsync(Request.GetSubscriberGroups, new StringValue { Value = name },
+            response => response.Unpack<CollectionOfStringValues>().Values.ToArray(), token).ConfigureAwait(false);
+        CheckActive();
+        Array.Sort(groups, StringComparer.Ordinal);
+        for (int i = 0; i < groups.Length; i++)
+        {
+            if (string.IsNullOrWhiteSpace(groups[i]) || (i > 0 && groups[i] == groups[i - 1]))
+            {
+                throw new InvalidDataException("Invalid subscriber group list.");
+            }
+        }
+        return groups;
+    }
+
+    public Task EnsureSubscriberGroupAsync(string group, CancellationToken token) =>
+        ChangeAsync(Request.EnsureSubscriberGroup, new Wire.EnsureSubscriberGroupRequest { SubscriberGroup = group },
+            "ensure subscriber group", token);
+
+    public Task DestroySubscriberGroupAsync(string group, CancellationToken token) =>
+        ChangeAsync(Request.DestroySubscriberGroup, new StringValue { Value = group }, "destroy subscriber group", token);
+
+    public async Task DestroyAsync(CancellationToken token)
+    {
+        CheckActive();
+        // DestroyTopic is by name. Drain prior events on the original stream
+        // before dispatch. The wire protocol has no compare-and-destroy token.
+        await owner.PingAsync(token).ConfigureAwait(false);
+        await ChangeAsync(Request.DestroyTopic, new StringValue { Value = name }, "destroy topic", token)
+            .ConfigureAwait(false);
+    }
+
+    private Task ChangeAsync(Request type, IMessage message, string operation, CancellationToken token)
+    {
+        CheckActive();
+        return owner.TopicRequestAsync(type, message, response => response.Unpack<Empty>(), token, operation);
+    }
+
+    public async Task<long> GetRemainingMessagesAsync(string group, CancellationToken token)
+    {
+        CheckActive();
+        int count = await owner.TopicRequestAsync(Request.GetRemainingMessages,
+            new Wire.GetRemainingMessagesRequest { SubscriberGroup = group },
+            response => response.Unpack<Int32Value>().Value, token).ConfigureAwait(false);
+        return count >= 0 ? count : throw new InvalidDataException("Invalid remaining message count.");
     }
 
     public async Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token)

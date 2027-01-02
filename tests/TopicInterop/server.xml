@@ -14,6 +14,10 @@
   </caching-scheme-mapping>
   <topic-scheme-mapping>
     <topic-mapping>
+      <topic-name>capacity</topic-name>
+      <scheme-name>bounded</scheme-name>
+    </topic-mapping>
+    <topic-mapping>
       <topic-name>*</topic-name>
       <scheme-name>paged</scheme-name>
     </topic-mapping>
@@ -23,6 +27,12 @@
       <scheme-name>paged</scheme-name>
       <service-name>InteropTopics</service-name>
       <channel-count>2</channel-count>
+    </paged-topic-scheme>
+    <paged-topic-scheme>
+      <scheme-name>bounded</scheme-name>
+      <service-name>BoundedTopics</service-name>
+      <channel-count>2</channel-count>
+      <high-units>1</high-units>
     </paged-topic-scheme>
     <distributed-scheme>
       <scheme-name>shared</scheme-name>

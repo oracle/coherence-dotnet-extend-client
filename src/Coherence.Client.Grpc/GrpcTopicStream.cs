@@ -22,6 +22,10 @@ internal sealed partial class GrpcConnection
 
     internal sealed class TopicCall(int channel = -1, object? owner = null)
     {
+        internal Request Type { get; set; }
+        internal bool UsesTopicName => Type is Request.DestroyTopic or Request.GetChannelCount or Request.GetSubscriberGroups;
+        internal bool AllowsCompletionOnly => Type is Request.EnsureSubscriberGroup
+            or Request.DestroySubscriberGroup or Request.DestroyTopic;
         internal bool Dispatched { get; set; }
         internal TopicAssignment? AtReply { get; set; }
         internal bool CanDispatch(TopicAssignment current) => owner == null || current.Owner(channel) == owner;
@@ -34,7 +38,29 @@ internal sealed partial class GrpcConnection
     private sealed class TopicStream
     {
         internal int ProxyId { get; private set; }
+        internal bool Retired { get; private set; }
         internal TopicAssignment Assignment { get; private set; } = new();
+
+        // Called under the writer gate so a preceding event always fences
+        // queued operations, including commits for an old assignment.
+        internal Exception? PrepareDispatch(TopicCall call)
+        {
+            if (Retired)
+            {
+                return new InvalidOperationException("The topic has been retired.");
+            }
+            if (!call.CanDispatch(Assignment))
+            {
+                return new TopicOwnershipLostException();
+            }
+            if (call.Type == Request.DestroyTopic)
+            {
+                // Never dispatch a second by-name destroy after an uncertain outcome.
+                Retired = true;
+            }
+            call.Dispatched = true;
+            return null;
+        }
 
         internal void Bind(int id)
         {
@@ -57,6 +83,14 @@ internal sealed partial class GrpcConnection
             // A lifecycle notification can arrive before Ensure completes.
             Bind(frame.ProxyId);
             var payload = frame.Message;
+            if (payload.Is(Wire.NamedTopicEvent.Descriptor) &&
+                payload.Unpack<Wire.NamedTopicEvent>().Type == Wire.TopicEventType.TopicDestroyed)
+            {
+                // The event can precede the service reply. It fences future calls,
+                // but only the correlated reply confirms our own destroy request.
+                Retired = true;
+                return;
+            }
             if (payload.Is(Wire.SubscriberEvent.Descriptor))
             {
                 var change = payload.Unpack<Wire.SubscriberEvent>();
@@ -128,28 +162,44 @@ internal sealed partial class GrpcConnection
     internal async Task<T> TopicRequestAsync<T>(Request type, IMessage? body, Func<Any, T> decode,
         CancellationToken token, string? mutation = null, TopicCall? call = null)
     {
+        call ??= new TopicCall();
+        call.Type = type;
         var request = new Wire.TopicServiceRequest { Type = type };
         if (body != null)
         {
             request.Message = Any.Pack(body);
         }
-        lock (_gate)
-        {
-            request.ProxyId = _topic!.ProxyId;
-        }
+        // These service operations take a topic name, not a named-topic proxy ID.
+        request.ProxyId = call.UsesTopicName ? 0 : TopicProxyId;
 
         var reply = await SendAsync(new ProxyRequest { Message = Any.Pack(request) }, mutation, token,
-            topic: call ?? new TopicCall()).ConfigureAwait(false);
+            topic: call).ConfigureAwait(false);
         try
         {
+            // The schema permits Complete alone for void requests. Java's
+            // GrpcTopicServiceFactory sends an explicit Empty before Complete.
+            if (reply.Complete != null && call.AllowsCompletionOnly)
+            {
+                return decode(Any.Pack(new Empty()));
+            }
             var response = reply.Message.Unpack<Wire.TopicServiceResponse>();
             if (response.Type != Wire.ResponseType.Message || response.Message == null)
             {
                 throw new InvalidDataException("Missing TopicService reply.");
             }
-            lock (_gate)
+            if (call.UsesTopicName)
             {
-                _topic.Bind(response.ProxyId);
+                if (response.ProxyId != 0)
+                {
+                    throw new InvalidDataException("Expected a topic service response.");
+                }
+            }
+            else
+            {
+                lock (_gate)
+                {
+                    _topic!.Bind(response.ProxyId);
+                }
             }
 
             if (response.Message.Is(ErrorMessage.Descriptor))
@@ -161,6 +211,17 @@ internal sealed partial class GrpcConnection
         catch (Exception error) when (mutation != null && error is InvalidDataException or InvalidProtocolBufferException)
         {
             throw new UncertainTopicOperationException(mutation, error);
+        }
+    }
+
+    internal bool TopicRetired
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _topic!.Retired;
+            }
         }
     }
 

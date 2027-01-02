@@ -17,11 +17,18 @@ internal abstract class TopicResource(TopicResource? parent = null) : IAsyncDisp
     private readonly CancellationTokenSource _stop = new();
     private Task? _close;
 
+    protected Task RunAsync(Func<CancellationToken, Task> operation, CancellationToken token) =>
+        RunAsync(async ct =>
+        {
+            await operation(ct).ConfigureAwait(false);
+            return true;
+        }, token);
+
     protected async Task<TResult> RunAsync<TResult>(
         Func<CancellationToken, Task<TResult>> operation, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        ObjectDisposedException.ThrowIf(parent?.IsClosing == true, this);
+        ObjectDisposedException.ThrowIf(parent?.IsRetired == true, this);
         CancellationTokenSource linked;
         lock (_sync)
         {
@@ -34,7 +41,7 @@ internal abstract class TopicResource(TopicResource? parent = null) : IAsyncDisp
             try
             {
                 linked.Token.ThrowIfCancellationRequested();
-                ObjectDisposedException.ThrowIf(IsClosing, this);
+                ObjectDisposedException.ThrowIf(IsRetired, this);
                 return await operation(linked.Token).ConfigureAwait(false);
             }
             finally
@@ -52,7 +59,16 @@ internal abstract class TopicResource(TopicResource? parent = null) : IAsyncDisp
         }
     }
 
-    internal bool IsClosing
+    // An early destroy notification can retire a topic before the service
+    // confirms the request. A concurrent lookup must not cancel that reply.
+    internal async Task FinishRetirementAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        _gate.Release();
+        await DisposeAsync().AsTask().WaitAsync(token).ConfigureAwait(false);
+    }
+
+    internal virtual bool IsRetired
     {
         get
         {
@@ -60,7 +76,7 @@ internal abstract class TopicResource(TopicResource? parent = null) : IAsyncDisp
             {
                 if (_close != null) return true;
             }
-            return parent?.IsClosing == true;
+            return parent?.IsRetired == true;
         }
     }
 
@@ -74,7 +90,8 @@ internal abstract class TopicResource(TopicResource? parent = null) : IAsyncDisp
         }
         finally
         {
-            await _gate.WaitAsync().ConfigureAwait(false);
+            // Cleanup must drain the active operation even after cancellation.
+            await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
                 await CloseCoreAsync().ConfigureAwait(false);
@@ -117,12 +134,12 @@ internal sealed class TopicRegistry(ISessionTransport session) : TopicResource()
             }
             if (_topics.TryGetValue(name, out var existing))
             {
-                if (!existing.IsClosing)
+                if (!existing.IsRetired)
                 {
                     return existing as NamedTopic<T> ??
                         throw new InvalidOperationException($"Topic '{name}' is already open with another value type.");
                 }
-                await existing.DisposeAsync().AsTask().WaitAsync(ct).ConfigureAwait(false);
+                await existing.FinishRetirementAsync(ct).ConfigureAwait(false);
             }
             var remote = await CheckOpenAsync(provider.OpenTopicAsync(name, ct), ct).ConfigureAwait(false);
             var topic = new NamedTopic<T>(this, name, remote, t => _topics.TryRemove(new(name, t)));
@@ -141,6 +158,75 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
     private readonly ConcurrentDictionary<TopicResource, byte> _children = new();
 
     public string Name => name;
+    public bool IsActive => !IsRetired;
+    internal override bool IsRetired => base.IsRetired || !remote.IsActive;
+
+    public Task<int> GetChannelCountAsync(CancellationToken cancellationToken = default) =>
+        RunAsync(remote.GetChannelCountAsync, cancellationToken);
+
+    public Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken cancellationToken = default) =>
+        RunAsync(remote.GetSubscriberGroupsAsync, cancellationToken);
+
+    public Task EnsureSubscriberGroupAsync(string group, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(group);
+        return RunAsync(ct => remote.EnsureSubscriberGroupAsync(group, ct), cancellationToken);
+    }
+
+    public Task<long> GetRemainingMessagesAsync(string group, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(group);
+        return RunAsync(ct => remote.GetRemainingMessagesAsync(group, ct), cancellationToken);
+    }
+
+    public Task DestroySubscriberGroupAsync(string group, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(group);
+        return RunAsync(async ct =>
+        {
+            // Block new subscribers until deletion completes. An old receipt must
+            // never advance progress after this group is created again.
+            await Task.WhenAll(_children.Keys.OfType<Subscriber>().Where(s => s.Group == group)
+                .Select(s => s.DisposeAsync().AsTask())).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            await remote.DestroySubscriberGroupAsync(group, ct).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    public async Task DestroyAsync(CancellationToken cancellationToken = default)
+    {
+        Task? retiring = null;
+        try
+        {
+            await RunAsync(async ct =>
+            {
+                await CloseChildrenAsync().ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await remote.DestroyAsync(ct).ConfigureAwait(false);
+                }
+                catch (UncertainTopicOperationException)
+                {
+                    retiring = DisposeAsync().AsTask();
+                    throw;
+                }
+                // Mark the handle closed before releasing the operation gate.
+                // Cleanup itself needs the same gate, so await it outside.
+                retiring = DisposeAsync().AsTask();
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (UncertainTopicOperationException error) when (retiring != null)
+        {
+            try { await retiring.ConfigureAwait(false); }
+            catch (Exception cleanup) { error.Data["CleanupFailure"] = cleanup; }
+            throw;
+        }
+        await retiring!.ConfigureAwait(false);
+    }
+
+    private Task CloseChildrenAsync() =>
+        Task.WhenAll(_children.Keys.Select(c => c.DisposeAsync().AsTask()));
 
     public Task<ITopicPublisher<T>> CreatePublisherAsync(CancellationToken cancellationToken = default) =>
         RunAsync<ITopicPublisher<T>>(async ct =>
@@ -171,7 +257,7 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
         {
             try
             {
-                await Task.WhenAll(_children.Keys.Select(c => c.DisposeAsync().AsTask())).ConfigureAwait(false);
+                await CloseChildrenAsync().ConfigureAwait(false);
             }
             finally
             {

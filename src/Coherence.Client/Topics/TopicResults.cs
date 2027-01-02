@@ -50,7 +50,7 @@ public enum TopicCommitStatus
 /// <param name="Position">The position reported by the server, if present.</param>
 public sealed record TopicCommitResult(TopicCommitStatus Status, TopicPosition? Position = null);
 
-/// <summary>A dispatched publish or commit lost its confirmation. Reconcile before retrying.</summary>
+/// <summary>A dispatched topic mutation lost its confirmation. Reconcile before retrying.</summary>
 public sealed class UncertainTopicOperationException : Exception
 {
     internal UncertainTopicOperationException(string operation, Exception cause)

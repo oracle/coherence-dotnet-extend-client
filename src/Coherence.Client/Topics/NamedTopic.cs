@@ -12,6 +12,31 @@ public interface INamedTopic<T> : IAsyncDisposable
     /// <summary>The configured topic name.</summary>
     string Name { get; }
 
+    /// <summary>True while this local handle is open and its topic binding has not failed or been retired.</summary>
+    /// <remarks>This checks local state. It makes no remote readiness request.</remarks>
+    bool IsActive { get; }
+
+    /// <summary>Get the number of publication channels currently available.</summary>
+    Task<int> GetChannelCountAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>List the current durable subscriber groups. The order is unspecified.</summary>
+    Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Create a durable subscriber group if it does not exist. Messages can accumulate before a reader joins.</summary>
+    Task EnsureSubscriberGroupAsync(string group, CancellationToken cancellationToken = default);
+
+    /// <summary>Get the number of messages not yet committed by a named group across all channels.</summary>
+    Task<long> GetRemainingMessagesAsync(string group, CancellationToken cancellationToken = default);
+
+    /// <summary>Close local subscribers in this group and delete its progress for all clients.</summary>
+    /// <remarks>Coordinate deletion with other group users. A new subscriber can create the group again.</remarks>
+    Task DestroySubscriberGroupAsync(string group, CancellationToken cancellationToken = default);
+
+    /// <summary>Close local children and destroy the topic and all groups for every client.</summary>
+    /// <remarks>Coordinate recreation with other clients. Destruction targets a name on the server.</remarks>
+    /// <exception cref="UncertainTopicOperationException">The server may have destroyed the topic. The handle is retired.</exception>
+    Task DestroyAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Create a publisher with ordered, single-value offers.</summary>
     Task<ITopicPublisher<T>> CreatePublisherAsync(CancellationToken cancellationToken = default);
 

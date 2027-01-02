@@ -4,6 +4,7 @@
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
+using TopicInterop;
 using Oracle.Coherence.Client;
 using Oracle.Coherence.Client.Extend;
 using Oracle.Coherence.Client.Grpc;
@@ -46,13 +47,16 @@ await using (var session = await builder.ConnectAsync(token))
     {
         await ExerciseAsync(session, args[2], token);
         await CheckReassignmentAsync(session, token);
+        await CheckCapacityAsync(session, token);
+        await CheckLifecycleAsync(session, token);
+        await CheckRecoveryAsync(session, args[0] == "grpc", args[2], token);
     }
     Check((await cache.GetAsync("control", token)).Value == "before", "Lost the cache control");
     await cache.PutAsync("control", "after", token);
     Check((await cache.GetAsync("control", token)).Value == "after", "Cache writes failed");
     Console.WriteLine("Independent cache remained usable.");
 }
-File.WriteAllText(Path.Combine(args[2], "closed"), "");
+await File.WriteAllTextAsync(Path.Combine(args[2], "closed"), "", token);
 
 static async Task ExerciseAsync(ICoherenceSession session, string work, CancellationToken token)
 {
@@ -89,7 +93,7 @@ static async Task ExerciseAsync(ICoherenceSession session, string work, Cancella
         var result = await publisher.PublishAsync(9007199254740995L + n, 1, token);
         Check(result.Status == TopicPublishStatus.Published && result.Channel == 1, "Publication failed");
     }
-    File.WriteAllText(Path.Combine(work, "published"), "");
+    await File.WriteAllTextAsync(Path.Combine(work, "published"), "", token);
     while (!File.Exists(Path.Combine(work, "verified")))
     {
         await Task.Delay(50, token);
@@ -97,6 +101,133 @@ static async Task ExerciseAsync(ICoherenceSession session, string work, Cancella
     Console.WriteLine("Java acknowledged both .NET publications.");
     await input.DisposeAsync();
     await Reject<ObjectDisposedException>(() => subscriber.ReceiveAsync(1, token));
+}
+
+static async Task CheckRecoveryAsync(ICoherenceSession witness, bool grpc, string work, CancellationToken token)
+{
+    await using var link = new TopicFaultLink(grpc);
+    var builder = Coherence.CreateBuilder();
+    if (grpc)
+    {
+        builder.UseGrpc(new Uri($"http://127.0.0.1:{link.Port}"));
+    }
+    else
+    {
+        string path = Path.Combine(work, "fault-link.xml");
+        var config = System.Xml.Linq.XDocument.Load("tests/TopicInterop/extend.xml");
+        config.Descendants(config.Root!.Name.Namespace + "port").Single().Value = link.Port.ToString();
+        config.Save(path);
+        builder.UseExtend(path);
+    }
+    await using var client = await builder.ConnectAsync(token);
+    await using var independent = await witness.GetTopicAsync<long>("recover", token);
+    await using var original = await client.GetTopicAsync<long>("recover", token);
+    await using var writer = await original.CreatePublisherAsync(token);
+    await using var reader = await original.CreateSubscriberAsync("resume", token);
+    var accepted = await writer.PublishAsync(101L, 1, token);
+    var previous = await NextAsync(reader, token);
+    Check(previous.Value == 101 && previous.Position == accepted.Position, "Missing initial delivery");
+    await CommitAsync(previous, token);
+    Check(await independent.GetRemainingMessagesAsync("resume", token) == 0, "Initial commit was not visible");
+
+    // The server must apply the next offer before we cut the connection.
+    // Only the independent session can observe that while replies are held.
+    link.HoldReplies();
+    var pending = writer.PublishAsync(102L, 1, token);
+    while (await independent.GetRemainingMessagesAsync("resume", token) == 0)
+    {
+        if (pending.IsCompleted)
+        {
+            await pending;
+            throw new InvalidDataException("Unexpected publication reply before independent readback");
+        }
+        await Task.Delay(25, token);
+    }
+    Check(!pending.IsCompleted, "Offer completed despite withheld confirmation");
+    await link.DropConnectionsAsync();
+    await Reject<UncertainTopicOperationException>(() => pending);
+    while (original.IsActive) await Task.Delay(20, token);
+    await Reject<ObjectDisposedException>(() => previous.CommitAsync(token));
+
+    // Reopen on the same session and resume the group from its last commit.
+    await using var recovered = await client.GetTopicAsync<long>("recover", token);
+    Check(!ReferenceEquals(original, recovered) && recovered.IsActive, "Retained failed topic binding");
+    await original.DisposeAsync();
+    await using var resumed = await recovered.CreateSubscriberAsync("resume", token);
+    var row = await NextAsync(resumed, token);
+    Check(row.Value == 102 && row.Channel == 1 && row.Position != previous.Position, "Incorrect recovery point");
+    await CommitAsync(row, token);
+    Check(await independent.GetRemainingMessagesAsync("resume", token) == 0 &&
+        (await resumed.ReceiveAsync(1, token)).Count == 0, "Unexpected publication replay");
+    Console.WriteLine("Verified lost publish confirmation, explicit reconnect, committed resume and no replay.");
+
+    await independent.DestroyAsync(token);
+    while (recovered.IsActive) await Task.Delay(20, token);
+    await Reject<ObjectDisposedException>(() => row.CommitAsync(token));
+    await using var replacement = await client.GetTopicAsync<long>("recover", token);
+    await Reject<ObjectDisposedException>(() => recovered.DestroyAsync(token));
+    Check(replacement.IsActive && (await replacement.GetSubscriberGroupsAsync(token)).Count == 0,
+        "Peer destruction did not retire the group");
+    Console.WriteLine("Verified peer destruction, stale delivery rejection and replacement isolation.");
+}
+
+static async Task CheckCapacityAsync(ICoherenceSession session, CancellationToken token)
+{
+    await using var topic = await session.GetTopicAsync<long>("capacity", token);
+    await using var reader = await topic.CreateSubscriberAsync("retain", token);
+    await using var writer = await topic.CreatePublisherAsync(token);
+    // Java checks the service capacity at the start of a page. Keep the first
+    // value uncommitted and use the other channel to require a fresh page.
+    var first = await writer.PublishAsync(1234L, 0, token);
+    Check(first is { Status: TopicPublishStatus.Published, Position: not null, Channel: 0 }, "Initial offer failed");
+    var second = await writer.PublishAsync(1235L, 1, token);
+    Check(second is { Status: TopicPublishStatus.Full, Position: null, Channel: 1 }, "Expected a full topic");
+    var delivery = await NextAsync(reader, token);
+    Check(delivery is { Channel: 0, Value: 1234L } && delivery.Position == first.Position, "Missing accepted value");
+    await CommitAsync(delivery, token);
+    Check((await reader.ReceiveAsync(2, token)).Count == 0, "Rejected publication was delivered");
+    Console.WriteLine("Verified full topic, accepted position and absence of rejected publication.");
+}
+
+static async Task CheckLifecycleAsync(ICoherenceSession session, CancellationToken token)
+{
+    await using var topic = await session.GetTopicAsync<long>("recreate", token);
+    await Reject<ArgumentException>(() => topic.EnsureSubscriberGroupAsync(" ", token));
+    await Reject<OperationCanceledException>(() => topic.DestroyAsync(new CancellationToken(true)));
+    Check(await topic.GetChannelCountAsync(token) == 2, "Unexpected channel count");
+    await topic.EnsureSubscriberGroupAsync("erase", token);
+    await topic.EnsureSubscriberGroupAsync("keep", token);
+    Check((await topic.GetSubscriberGroupsAsync(token)).Order(StringComparer.Ordinal).SequenceEqual(["erase", "keep"]),
+        "Missing groups before publication");
+    await using var writer = await topic.CreatePublisherAsync(token);
+    var offer = await writer.PublishAsync(41L, 1, token);
+    Check(offer.Status == TopicPublishStatus.Published, "Missing initial offer");
+    await topic.EnsureSubscriberGroupAsync("keep", token);
+    Check(await topic.GetRemainingMessagesAsync("keep", token) == 1, "Ensure reset a durable group");
+    await using var erased = await topic.CreateSubscriberAsync("erase", token);
+    var old = await NextAsync(erased, token);
+    await topic.DestroySubscriberGroupAsync("erase", token);
+    await Reject<ObjectDisposedException>(() => old.CommitAsync(token));
+    Check((await topic.GetSubscriberGroupsAsync(token)).SequenceEqual(["keep"]), "Unexpected groups after deletion");
+    await using var kept = await topic.CreateSubscriberAsync("keep", token);
+    var current = await NextAsync(kept, token);
+    Check(current.Value == 41 && old.Position == current.Position, "Deleting one group affected another");
+    await CommitAsync(current, token);
+    Check(await topic.GetRemainingMessagesAsync("keep", token) == 0, "Unexpected remaining messages");
+    await topic.DestroyAsync(token);
+    await Reject<ObjectDisposedException>(() => writer.PublishAsync(42L, 1, token));
+    await Reject<ObjectDisposedException>(() => kept.ReceiveAsync(1, token));
+    await using var replacement = await session.GetTopicAsync<long>(topic.Name, token);
+    Check(!ReferenceEquals(topic, replacement), "Reacquired destroyed handle");
+    await Reject<ObjectDisposedException>(() => topic.DestroyAsync(token));
+    Check((await replacement.GetSubscriberGroupsAsync(token)).Count == 0, "Old groups survived topic deletion");
+    await using var next = await replacement.CreateSubscriberAsync("replacement", token);
+    await using var freshWriter = await replacement.CreatePublisherAsync(token);
+    var fresh = await freshWriter.PublishAsync(43L, 1, token);
+    var row = await NextAsync(next, token);
+    Check(row.Value == 43L && row.Position == fresh.Position, "Stale operation affected replacement");
+    await CommitAsync(row, token);
+    Console.WriteLine("Verified group isolation, remaining messages, destruction and fresh same-name topic.");
 }
 
 static async Task CheckReassignmentAsync(ICoherenceSession session, CancellationToken token)

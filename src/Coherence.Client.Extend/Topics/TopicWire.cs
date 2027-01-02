@@ -28,18 +28,18 @@ internal sealed class TopicWire : SimplePofContext
     private TopicWire()
     {
         RegisterUserType(0, typeof(Exception), new ExceptionPofSerializer());
-        RegisterUserType(580, typeof(TopicPosition), Controls.Instance);
+        RegisterUserType(580, typeof(TopicPosition), Controls.Serializer);
     }
 
     public override IPofSerializer GetPofSerializer(int typeId) => typeId switch
     {
-        540 or 541 or 542 or 545 or 546 or 547 or 560 or 582 or 583 or 599 => Controls.Instance,
+        540 or 541 or 542 or 545 or 546 or 547 or 560 or 582 or 583 or 599 => Controls.Serializer,
         _ => base.GetPofSerializer(typeId)
     };
 
     private sealed class Controls : IPofSerializer
     {
-        internal static readonly Controls Instance = new();
+        internal static readonly Controls Serializer = new();
 
         public object Deserialize(IPofReader reader)
         {

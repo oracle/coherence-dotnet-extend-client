@@ -26,6 +26,7 @@ internal static class GrpcTopicChecks
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = limit.Token;
+        await CheckControlsAsync(token);
         var publisher = new Peer(token);
         var subscriber = new Peer(token);
         var peers = new Queue<Peer>([publisher, subscriber]);
@@ -43,7 +44,7 @@ internal static class GrpcTopicChecks
         {
             var pending = offers.PublishAsync(1, 42L, caller.Token);
             long id = await publisher.NextAsync(Request.Publish);
-            caller.Cancel();
+            await caller.CancelAsync();
             await CheckUncertain(pending, cancelled: true);
             publisher.Reply(id, new Wire.PublishResult { Channel = 1, Status = Wire.PublishStatus.TopicFull });
         }
@@ -63,6 +64,13 @@ internal static class GrpcTopicChecks
             ValueStatus = { new Wire.PublishedValueStatus { Position = position } }
         });
         Check((await lastSlot).Status == TopicPublishStatus.Published, "Lost the last accepted value.");
+
+        var ambiguous = offers.PublishAsync(1, 46L, token);
+        publisher.Reply(await publisher.NextAsync(Request.Publish), new Wire.PublishResult
+        {
+            Channel = 1, Status = Wire.PublishStatus.TopicFull, AcceptedCount = 1
+        });
+        await CheckUncertain(ambiguous, cancelled: false);
 
         var joining = topic.OpenSubscriberAsync("workers", token);
         subscriber.Reply(await subscriber.NextAsync(Request.EnsureSimpleSubscriber),
@@ -115,7 +123,7 @@ internal static class GrpcTopicChecks
             var pending = group.CommitAsync(await Read(), caller.Token);
             subscriber.Reply(await subscriber.NextAsync(Request.GetOwnedChannels), channels);
             commit = await subscriber.NextAsync(Request.CommitPosition);
-            caller.Cancel();
+            await caller.CancelAsync();
             await CheckUncertain(pending, cancelled: true);
             subscriber.Reply(commit, applied);
         }
@@ -163,6 +171,119 @@ internal static class GrpcTopicChecks
         Console.WriteLine("Verified gRPC topic ownership, lost replies, commit outcomes and receive limits.");
     }
 
+    private static async Task CheckControlsAsync(CancellationToken token)
+    {
+        var codec = new StandaloneCodec(PofContext.CreateBuilder().Build());
+        async Task<GrpcTopic> Open(Peer peer)
+        {
+            var stream = await peer.OpenAsync(token);
+            var ensure = stream.TopicRequestAsync(Request.EnsureTopic, new Wire.EnsureTopicRequest { Topic = "orders" },
+                value => value.Unpack<Int32Value>().Value, token);
+            peer.Reply(await peer.NextAsync(Request.EnsureTopic), new Int32Value { Value = 7 });
+            Check(await ensure == 7, "Incorrect topic proxy ID.");
+            return new GrpcTopic("orders", stream, peer.OpenAsync, codec);
+        }
+
+        var owner = new Peer(token);
+        await using var topic = await Open(owner);
+        var name = new StringValue { Value = "orders" };
+        var count = topic.GetChannelCountAsync(token);
+        owner.Reply(await owner.NextAsync(Request.GetChannelCount, name), new Int32Value { Value = 2 }, proxy: 0);
+        Check(await count == 2, "Incorrect channel count.");
+        var group = new StringValue { Value = "workers" };
+        var ensure = topic.EnsureSubscriberGroupAsync(group.Value, token);
+        owner.Reply(await owner.NextAsync(Request.EnsureSubscriberGroup,
+            new Wire.EnsureSubscriberGroupRequest { SubscriberGroup = group.Value }), new Empty());
+        await ensure;
+
+        var groups = topic.GetSubscriberGroupsAsync(token);
+        owner.Reply(await owner.NextAsync(Request.GetSubscriberGroups, name),
+            new CollectionOfStringValues { Values = { "workers", "analytics" } }, proxy: 0);
+        Check(await groups is ["analytics", "workers"], "Incorrect durable group list.");
+        var duplicate = topic.GetSubscriberGroupsAsync(token);
+        owner.Reply(await owner.NextAsync(Request.GetSubscriberGroups),
+            new CollectionOfStringValues { Values = { "workers", "workers" } }, proxy: 0);
+        try
+        {
+            await duplicate;
+            throw new InvalidOperationException("Accepted duplicate group identities.");
+        }
+        catch (InvalidDataException) { }
+
+        var remaining = topic.GetRemainingMessagesAsync(group.Value, token);
+        owner.Reply(await owner.NextAsync(Request.GetRemainingMessages,
+            new Wire.GetRemainingMessagesRequest { SubscriberGroup = group.Value }), new Int32Value { Value = 19 });
+        Check(await remaining == 19, "Incorrect remaining message count.");
+        var invalid = topic.GetRemainingMessagesAsync(group.Value, token);
+        owner.Reply(await owner.NextAsync(Request.GetRemainingMessages), new Int32Value { Value = -1 });
+        try
+        {
+            await invalid;
+            throw new InvalidOperationException("Accepted negative remaining count.");
+        }
+        catch (InvalidDataException) { }
+
+        using (var caller = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var pending = topic.DestroySubscriberGroupAsync(group.Value, caller.Token);
+            long lost = await owner.NextAsync(Request.DestroySubscriberGroup, group);
+            await caller.CancelAsync();
+            await CheckUncertain(pending, cancelled: true);
+            owner.Reply(lost, new Empty());
+        }
+        var recreate = topic.EnsureSubscriberGroupAsync(group.Value, token);
+        owner.Complete(await owner.NextAsync(Request.EnsureSubscriberGroup));
+        await recreate;
+
+        var destroy = topic.DestroyAsync(token);
+        long id = await owner.NextAsync(Request.DestroyTopic, new StringValue { Value = "orders" });
+        owner.DestroyEvent();
+        owner.Reply(id, new Empty(), proxy: 0);
+        await destroy;
+        Check(!topic.IsActive, "Confirmed destroy left the topic active.");
+        await RejectStale(topic);
+
+        var other = new Peer(token);
+        await using var peer = await Open(other);
+        other.DestroyEvent();
+        // The destroy preflight drains the earlier event from the same stream.
+        await RejectStale(peer);
+        Check(!peer.IsActive, "Peer destroy left the topic active.");
+
+        var wrongProxy = new Peer(token);
+        await using var original = await Open(wrongProxy);
+        var mismatched = original.DestroyAsync(token);
+        wrongProxy.Reply(await wrongProxy.NextAsync(Request.DestroyTopic), new Empty(), proxy: 7);
+        await CheckUncertain(mismatched, cancelled: false);
+        await RejectStale(original);
+
+        var last = new Peer(token);
+        await using var uncertain = await Open(last);
+        using (var caller = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var pending = uncertain.DestroyAsync(caller.Token);
+            long lost = await last.NextAsync(Request.DestroyTopic);
+            last.DestroyEvent();
+            await last.PingAsync(token);
+            await caller.CancelAsync();
+            await CheckUncertain(pending, cancelled: true);
+            last.Reply(lost, new Empty(), proxy: 0);
+        }
+        Check(!uncertain.IsActive, "Uncertain destroy left the topic active.");
+        await RejectStale(uncertain);
+
+        async Task RejectStale(GrpcTopic instance)
+        {
+            try
+            {
+                await instance.DestroyAsync(token);
+                throw new InvalidDataException("A stale handle destroyed a replacement topic.");
+            }
+            catch (InvalidOperationException) { }
+        }
+        Console.WriteLine("Verified gRPC topic groups, counts, early destruction and stale handles.");
+    }
+
     private static async Task CheckUncertain(Task operation, bool cancelled)
     {
         try
@@ -186,8 +307,11 @@ internal static class GrpcTopicChecks
         private readonly Channel<ProxyResponse> _responses = Channel.CreateUnbounded<ProxyResponse>();
         private readonly Channel<ProxyRequest> _requests = Channel.CreateUnbounded<ProxyRequest>();
 
-        internal Task<GrpcConnection> OpenAsync(CancellationToken token) =>
-            GrpcConnection.ConnectAsync(this, new InitRequest
+        private GrpcConnection? _stream;
+        internal Task PingAsync(CancellationToken token) => _stream!.PingAsync(token);
+
+        internal async Task<GrpcConnection> OpenAsync(CancellationToken token) =>
+            _stream = await GrpcConnection.ConnectAsync(this, new InitRequest
             {
                 Protocol = "TopicService", ProtocolVersion = 1, SupportedProtocolVersion = 1,
                 Format = "pof", Heartbeat = 60_000
@@ -227,11 +351,13 @@ internal static class GrpcTopicChecks
             return Task.CompletedTask;
         }
 
-        internal async Task<long> NextAsync(Request expected)
+        internal async Task<long> NextAsync(Request expected, IMessage? payload = null)
         {
             var request = await _requests.Reader.ReadAsync(deadline);
             var frame = request.Message.Unpack<Wire.TopicServiceRequest>();
-            int id = expected is Request.EnsurePublisher or Request.EnsureSimpleSubscriber ? 0 : 7;
+            int id = expected is Request.EnsurePublisher or Request.EnsureSimpleSubscriber or Request.EnsureTopic
+                or Request.DestroyTopic or Request.GetChannelCount or Request.GetSubscriberGroups ? 0 : 7;
+            Check(payload == null || Any.Pack(payload).Equals(frame.Message), $"Invalid payload for {expected}.");
             Check(frame.Type == expected && frame.ProxyId == id, $"Unexpected {frame.Type} for {frame.ProxyId}.");
             return request.Id;
         }
@@ -239,17 +365,23 @@ internal static class GrpcTopicChecks
         internal void Event(Wire.SubscriberEventType type, params int[] channels) =>
             Respond(0, new Wire.SubscriberEvent { Type = type, Channels = { channels } }, Wire.ResponseType.Event);
 
-        internal void Reply(long id, IMessage message)
+        internal void DestroyEvent() =>
+            Respond(0, new Wire.NamedTopicEvent { Type = Wire.TopicEventType.TopicDestroyed }, Wire.ResponseType.Event);
+
+        internal void Reply(long id, IMessage message, int proxy = 7)
         {
-            Respond(id, message, Wire.ResponseType.Message);
-            _responses.Writer.TryWrite(new ProxyResponse { Id = id, Complete = new Complete() });
+            Respond(id, message, Wire.ResponseType.Message, proxy);
+            Complete(id);
         }
 
-        private void Respond(long id, IMessage message, Wire.ResponseType type) =>
+        internal void Complete(long id) =>
+            _responses.Writer.TryWrite(new ProxyResponse { Id = id, Complete = new Complete() });
+
+        private void Respond(long id, IMessage message, Wire.ResponseType type, int proxy = 7) =>
             _responses.Writer.TryWrite(new ProxyResponse
             {
                 Id = id, Message = Any.Pack(new Wire.TopicServiceResponse
-                    { ProxyId = 7, Type = type, Message = Any.Pack(message) })
+                    { ProxyId = proxy, Type = type, Message = Any.Pack(message) })
             });
     }
 }
