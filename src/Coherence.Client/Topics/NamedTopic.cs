@@ -42,6 +42,20 @@ public interface INamedTopic<T> : IAsyncDisposable
 
     /// <summary>Join a durable named group using the simplified subscriber protocol and manual commits.</summary>
     Task<ITopicSubscriber<T>> CreateSubscriberAsync(string group, CancellationToken cancellationToken = default);
+
+    /// <summary>Create an anonymous or named subscriber, optionally limited to specific channels.</summary>
+    Task<ITopicSubscriber<T>> CreateSubscriberAsync(TopicSubscriberOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This topic does not support subscriber options.");
+}
+
+/// <summary>Subscriber identity and requested channels. The client snapshots the settings when opening the subscriber.</summary>
+public sealed class TopicSubscriberOptions
+{
+    /// <summary>A durable group name, or null for a private subscription that ends when closed.</summary>
+    public string? Group { get; init; }
+
+    /// <summary>Distinct zero-based channel numbers, or null for the default allocation across all channels.</summary>
+    public IReadOnlyCollection<int>? Channels { get; init; }
 }
 
 /// <summary>An independently disposable publisher. Offers on this handle are serialized.</summary>
@@ -52,11 +66,15 @@ public interface ITopicPublisher<in T> : IAsyncDisposable
     Task<TopicPublishResult> PublishAsync(T value, int channel = 0, CancellationToken cancellationToken = default);
 }
 
-/// <summary>A named group member. Disposing it leaves the group and its committed progress intact.</summary>
+/// <summary>A topic reader. Disposing a named subscriber preserves its group and committed progress.</summary>
 public interface ITopicSubscriber<T> : IAsyncDisposable
 {
-    /// <summary>The durable subscriber group.</summary>
-    string Group { get; }
+    /// <summary>The durable subscriber group, or null for an anonymous reader.</summary>
+    string? Group { get; }
+
+    /// <summary>Get the current channel allocation. Ownership can change before the next operation.</summary>
+    Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This subscriber cannot query its channel allocation.");
 
     /// <summary>Receive up to the requested number of elements, or an empty list when none are available.</summary>
     /// <param name="limit">Maximum number of elements, from 1 to 65,536.</param>
@@ -69,13 +87,16 @@ public sealed class TopicElement<T>
 {
     private readonly Func<CancellationToken, Task<TopicCommitResult>> _commit;
 
+    private readonly Func<CancellationToken, Task<bool>> _isCommitted;
+
     internal TopicElement(T value, int channel, TopicPosition position,
-        Func<CancellationToken, Task<TopicCommitResult>> commit)
+        Func<CancellationToken, Task<TopicCommitResult>> commit, Func<CancellationToken, Task<bool>> isCommitted)
     {
         Value = value;
         Channel = channel;
         Position = position;
         _commit = commit;
+        _isCommitted = isCommitted;
     }
 
     /// <summary>The received value.</summary>
@@ -86,6 +107,10 @@ public sealed class TopicElement<T>
 
     /// <summary>The opaque position within this channel.</summary>
     public TopicPosition Position { get; }
+
+    /// <summary>Ask the original subscriber whether this position is committed on its channel.</summary>
+    public Task<bool> IsCommittedAsync(CancellationToken cancellationToken = default) =>
+        _isCommitted(cancellationToken);
 
     /// <summary>Commit group progress through this delivery on its original subscriber and channel.</summary>
     /// <remarks>Closing the subscriber invalidates its deliveries. A later subscriber cannot commit them.</remarks>

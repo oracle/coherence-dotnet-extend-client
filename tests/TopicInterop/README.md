@@ -45,10 +45,27 @@ foreach (var element in await reader.ReceiveAsync(limit: 8))
 
 Create the durable group before publishing the messages it needs to see. A receive can return an empty list. Process elements in channel order and commit only after successful processing. A commit covers preceding messages in that channel. Use the delivery's own `CommitAsync` and inspect its status. A position belongs to one channel on one topic. A subscriber cannot transfer its deliveries to another subscriber.
 
+## Subscriber options
+
+```csharp
+await using var live = await topic.CreateSubscriberAsync(
+    new TopicSubscriberOptions { Channels = [0] });
+var owned = await live.GetOwnedChannelsAsync();
+await using var durable = await session.OpenRecoveringSubscriberAsync<long>(
+    "prices", new TopicSubscriberOptions { Group = "analytics", Channels = [0] },
+    maxRecoveries: 2);
+```
+
+Omit `Group` to start a private anonymous subscription. It has no durable restart point. Omit `Channels` to use the default allocation. The client copies an explicit selection at open and rejects empty, duplicate, negative or out-of-range channels. A selection limits delivery. It does not remove messages on other channels from the durable group's backlog.
+
+`GetOwnedChannelsAsync` gives a snapshot. An anonymous reader uses its selected channels or the channel count at open when the connector returns an empty assignment. Named groups can reassign channels. `element.IsCommittedAsync()` checks progress on the original subscriber. It cannot give a stale element the right to commit.
+
 ## Lifetime and recovery
 
 * The shared handle belongs to a session and name. Its type cannot change while it is active. Disposing it closes its local children and preserves the remote topic and durable groups.
 * `IsActive` reflects the last observed local binding state. After a disconnect or a peer destroy retires the binding, call `GetTopicAsync` again on the same session for a fresh handle. Open a new subscriber to resume the group's last committed position. After an interrupted receive on an otherwise live topic, dispose and replace just the subscriber.
+* An opt-in `OpenRecoveringSubscriberAsync` reader can rejoin a named group on receive after a confirmed transport loss. Each replacement attempt consumes one unit of its lifetime budget. `RecoveryCount` counts successful rejoins. Process uncommitted redeliveries safely. Neither commits nor offers are retried. Disposing this reader leaves the shared topic open.
+* Recovery stops if the durable group is missing. Group lookup and join are separate server operations. Coordinate group deletion and recreation externally, including during an outage. A replacement group with the same name is indistinguishable by name alone.
 * A full topic returns `TopicPublishStatus.Full` without a position. A lost confirmation after dispatch raises `UncertainTopicOperationException`. The application must reconcile the outcome before deciding whether to retry. The client does not resend.
 * `GetSubscriberGroupsAsync` returns a snapshot. `GetRemainingMessagesAsync` reports the uncommitted backlog of one group across channels. `DestroySubscriberGroupAsync` closes local subscribers in that group and deletes the group's progress for all users.
 * `DestroyAsync` destroys the topic for all clients. A confirmed or uncertain destroy retires the local handle. Both protocols destroy by name, so coordinate destruction and recreation with other applications. A check on the client cannot prevent a concurrent server-side replacement.
@@ -58,9 +75,16 @@ Create the durable group before publishing the messages it needs to see. A recei
 * Java publishes two ordered 64-bit values on channel 1. The .NET subscriber closes without committing. A replacement must receive the original value at the same position. The old delivery cannot be committed. The replacement commits both messages and checks for an empty receive.
 * .NET publishes two different values on channel 1. Java checks the values and order, commits them and verifies both durable groups have no remaining messages before and after .NET closes.
 * On a third topic, two .NET subscribers share a group. Deliveries prove transfer and return of one channel. An old receipt for that channel must stay invalid, while a retained channel and the new delivery must commit. Java checks the group after close.
+* Two anonymous subscribers and one named group verify selected and default channels, private progress, commit queries, group visibility and the starting point of a new anonymous subscription.
 * A dedicated service with two channels and a one-unit capacity retains a message on one channel. An offer on the second channel must report full without delivering the rejected value.
 * The lifecycle test checks channel count, group enumeration, create-before-publish, remaining messages, deletion of one group, topic destruction and immediate reuse of the name.
-* The [loopback fault fixture](TopicFaultLink.cs) withholds replies to a publication until an independent session observes the new backlog. It drops the connections and verifies the uncertain outcome, explicit reacquisition and resume without replay. A peer then destroys the topic. The test checks that stale deliveries and handles cannot affect the replacement.
+* The [loopback fault fixture](TopicFaultLink.cs) withholds replies to a publication until an independent session observes the new backlog. It drops the connections and verifies the uncertain outcome, explicit reacquisition and an opt-in reader's automatic resume from its selected channel without replay. A peer then destroys the topic. The test checks that stale deliveries and handles cannot affect the replacement.
 * Local checks cover shared handle lifetime, cancellation before and after dispatch, and Extend wire and ownership events. The gRPC stream checks run in [GrpcInterop](../GrpcInterop/GrpcTopicChecks.cs).
 
-The qualified profile on each positive line uses POF and simple named subscribers with explicit commits. Anonymous subscribers, the full subscriber protocol, seek and automatic resubscription are outside this API. The fixture uses plaintext loopback. Cache TLS coverage is separate.
+The qualified profile on each positive line uses POF and simple named and anonymous subscribers with explicit commits. Full subscriber controls and seek remain outside this API. The fixture uses plaintext loopback. Cache TLS coverage is separate.
+
+## Seek qualification
+
+Separate wire probes on Extend and gRPC found a server-dependent difference with simple readers. Publish several values on one channel, consume at least two, commit the first and seek back to its position. CE 26.10 acknowledged the seek, but subsequent reads stalled with messages outstanding. A 27.01 development snapshot delivered the second value again without another publication. Both negotiated version 1.
+
+Before exposing seek, verify replay after both partial consumption and a fully drained channel. A seek to the actual tail should remain empty until a new publication. The client also needs to invalidate pre-seek receipts and establish support for the connected deployment. A protocol version or a successful seek reply alone cannot establish this behavior.

@@ -240,13 +240,46 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
     public Task<ITopicSubscriber<T>> CreateSubscriberAsync(string group, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(group);
+        return OpenSubscriberAsync(group, [], cancellationToken);
+    }
+
+    public Task<ITopicSubscriber<T>> CreateSubscriberAsync(TopicSubscriberOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.Group != null) ArgumentException.ThrowIfNullOrWhiteSpace(options.Group);
+        cancellationToken.ThrowIfCancellationRequested();
+        var channels = options.Channels?.ToArray() ?? [];
+        if (options.Channels != null && channels.Length == 0)
+        {
+            throw new ArgumentException("Specify at least one channel or omit Channels.", nameof(options));
+        }
+        Array.Sort(channels);
+        for (var i = 0; i < channels.Length; i++)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(channels[i], nameof(options));
+            if (i > 0 && channels[i - 1] == channels[i])
+            {
+                throw new ArgumentException("Each channel must be distinct.", nameof(options));
+            }
+        }
+        return OpenSubscriberAsync(options.Group, channels, cancellationToken);
+    }
+
+    private Task<ITopicSubscriber<T>> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
+    {
         return RunAsync<ITopicSubscriber<T>>(async ct =>
         {
-            var subscriber = new Subscriber(this, group,
-                await CheckOpenAsync(remote.OpenSubscriberAsync(group, ct), ct).ConfigureAwait(false), Release);
+            if (channels.Length > 0)
+            {
+                var count = await remote.GetChannelCountAsync(ct).ConfigureAwait(false);
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(channels[^1], count, nameof(channels));
+            }
+            var subscriber = new Subscriber(this, group, channels,
+                await CheckOpenAsync(remote.OpenSubscriberAsync(group, channels, ct), ct).ConfigureAwait(false), Release);
             _children.TryAdd(subscriber, 0);
             return subscriber;
-        }, cancellationToken);
+        }, token);
     }
 
     private void Release(TopicResource child) => _children.TryRemove(child, out _);
@@ -296,11 +329,27 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
         }
     }
 
-    private sealed class Subscriber(NamedTopic<T> owner, string group, ISubscriberTransport transport, Action<TopicResource> release)
-        : Child(owner, transport, release), ITopicSubscriber<T>
+    private sealed class Subscriber(NamedTopic<T> owner, string? group, int[] channels,
+        ISubscriberTransport transport, Action<TopicResource> release)
+        : Child(owner, transport, release), ITopicSubscriber<T>, ISubscriberConnection
     {
         private bool _invalidCursor;
-        public string Group => group;
+        public string? Group => group;
+        public bool IsDisconnected => !_invalidCursor && transport.IsDisconnected;
+
+        private bool Allows(int channel) =>
+            channel >= 0 && (channels.Length == 0 || Array.BinarySearch(channels, channel) >= 0);
+
+        public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken cancellationToken = default) =>
+            RunAsync<IReadOnlyList<int>>(async ct =>
+            {
+                var owned = await transport.GetOwnedChannelsAsync(ct).ConfigureAwait(false);
+                if (owned.Any(channel => !Allows(channel)) || owned.Distinct().Count() != owned.Count)
+                {
+                    throw new InvalidDataException("Invalid subscriber channel assignment.");
+                }
+                return owned;
+            }, cancellationToken);
 
         // A reply can advance the remote cursor even when local value conversion fails.
         // Don't let a later commit skip an element the caller could not process.
@@ -336,13 +385,19 @@ internal sealed class NamedTopic<T>(TopicRegistry registry, string name, ITopicT
                 for (int i = 0; i < rows.Count; ++i)
                 {
                     var row = rows[i];
+                    if (!Allows(row.Channel))
+                    {
+                        _invalidCursor = true;
+                        throw new InvalidDataException("The server delivered an unrequested channel.");
+                    }
                     if (row.Value is not T value)
                     {
                         _invalidCursor = true;
                         throw new InvalidCastException($"The delivered value is not a non-null {typeof(T)}.");
                     }
                     result[i] = new TopicElement<T>(value, row.Channel, row.Position,
-                        token => CommitAsync(row, token));
+                        token => CommitAsync(row, token),
+                        token => RunAsync(t => transport.IsCommittedAsync(row, t), token));
                 }
                 return result;
             }, cancellationToken);

@@ -27,6 +27,7 @@ internal static class GrpcTopicChecks
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = limit.Token;
         await CheckControlsAsync(token);
+        await CheckSubscribersAsync(token);
         var publisher = new Peer(token);
         var subscriber = new Peer(token);
         var peers = new Queue<Peer>([publisher, subscriber]);
@@ -72,7 +73,7 @@ internal static class GrpcTopicChecks
         });
         await CheckUncertain(ambiguous, cancelled: false);
 
-        var joining = topic.OpenSubscriberAsync("workers", token);
+        var joining = topic.OpenSubscriberAsync("workers", [], token);
         subscriber.Reply(await subscriber.NextAsync(Request.EnsureSimpleSubscriber),
             new Wire.EnsureSubscriberResponse
             {
@@ -99,12 +100,19 @@ internal static class GrpcTopicChecks
 
         // A disconnect can leave TCP up and return the same numeric channel.
         var first = await Read();
+        var address = new Wire.ChannelAndPosition { Channel = 1, Position = position };
+        var before = group.IsCommittedAsync(first, token);
+        subscriber.Reply(await subscriber.NextAsync(Request.IsPositionCommitted, address), new BoolValue());
+        Check(!await before, "Reported progress before commit.");
         var stale = group.CommitAsync(first, token);
         long probe = await subscriber.NextAsync(Request.GetOwnedChannels);
         subscriber.Event(Wire.SubscriberEventType.SubscriberDisconnected);
         subscriber.Event(Wire.SubscriberEventType.SubscriberChannelAllocation, 1);
         subscriber.Reply(probe, channels);
         Check((await stale).Status == TopicCommitStatus.Rejected, "A stale commit was dispatched.");
+        var after = group.IsCommittedAsync(first, token);
+        subscriber.Reply(await subscriber.NextAsync(Request.IsPositionCommitted, address), new BoolValue { Value = true });
+        Check(await after, "Could not read group progress after ownership changed.");
         Check((await group.CommitAsync(first, token)).Status == TopicCommitStatus.Rejected, "Receipt was revived.");
 
         // A retained channel remains valid. Losing it after dispatch changes how a late ACK is reported.
@@ -168,7 +176,107 @@ internal static class GrpcTopicChecks
             throw new InvalidOperationException("Read from an invalidated cursor.");
         }
         catch (IOException) { }
+        Check(!group.IsDisconnected, "Malformed receive was mistaken for transport loss.");
         Console.WriteLine("Verified gRPC topic ownership, lost replies, commit outcomes and receive limits.");
+    }
+
+    private static async Task CheckSubscribersAsync(CancellationToken token)
+    {
+        var owner = new Peer(token);
+        var peers = new Queue<Peer>();
+        var codec = new StandaloneCodec(PofContext.CreateBuilder().Build());
+        await using var topic = new GrpcTopic("orders", await owner.OpenAsync(token),
+            ct => peers.Dequeue().OpenAsync(ct), codec);
+
+        async Task<ISubscriberTransport> Join(Peer peer, string? group, int[] channels, bool wrongGroup = false)
+        {
+            peers.Enqueue(peer);
+            var opening = topic.OpenSubscriberAsync(group, channels, token);
+            if (group == null && channels.Length == 0)
+            {
+                owner.Reply(await owner.NextAsync(Request.GetChannelCount), new Int32Value { Value = 3 }, proxy: 0);
+            }
+            var expected = new Wire.EnsureSimpleSubscriberRequest
+                { Topic = "orders", CompleteOnEmpty = true, Channels = { channels } };
+            if (group != null) expected.SubscriberGroup = group;
+            peer.Reply(await peer.NextAsync(Request.EnsureSimpleSubscriber, expected),
+                new Wire.EnsureSubscriberResponse
+                {
+                    ProxyId = 7, SubscriberId = new Wire.SubscriberId { Id = 1 },
+                    GroupId = new Wire.SubscriberGroupId
+                        { Name = group ?? "3", Id = (group == null) != wrongGroup ? 123L : 0L }
+                });
+            return await opening;
+        }
+
+        var all = new Peer(token);
+        await using var anonymous = await Join(all, null, []);
+        var allocation = anonymous.GetOwnedChannelsAsync(token);
+        all.Reply(await all.NextAsync(Request.GetOwnedChannels), new CollectionOfInt32());
+        Check(await allocation is [0, 1, 2], "Anonymous subscriber lost its channel range.");
+
+        var selected = new Peer(token);
+        await using var subset = await Join(selected, null, [1, 2]);
+        var ownership = subset.GetOwnedChannelsAsync(token);
+        selected.Reply(await selected.NextAsync(Request.GetOwnedChannels), new CollectionOfInt32());
+        Check(await ownership is [1, 2], "Anonymous channel selection was ignored.");
+
+        var durable = new Peer(token);
+        await using var manual = await Join(durable, "workers", [1, 2]);
+        var unassigned = manual.GetOwnedChannelsAsync(token);
+        durable.Reply(await durable.NextAsync(Request.GetOwnedChannels), new CollectionOfInt32());
+        Check(await unassigned is [], "An empty named-group allocation was overwritten.");
+        var assigned = manual.GetOwnedChannelsAsync(token);
+        durable.Reply(await durable.NextAsync(Request.GetOwnedChannels), new CollectionOfInt32 { Values = { 2, 1 } });
+        Check(await assigned is [1, 2], "Owned channels were not ordered.");
+        foreach (int[] invalid in new int[][] { [0], [-1], [1, 1] })
+        {
+            var query = manual.GetOwnedChannelsAsync(token);
+            durable.Reply(await durable.NextAsync(Request.GetOwnedChannels), new CollectionOfInt32 { Values = { invalid } });
+            await Reject<InvalidDataException>(query);
+        }
+        await Reject<InvalidDataException>(Join(new Peer(token), null, [1], wrongGroup: true));
+        await Reject<InvalidDataException>(Join(new Peer(token), "workers", [], wrongGroup: true));
+
+        // Transport loss survives passive disposal. Other terminal conditions do not opt into recovery.
+        async Task Interrupt<T>(Action<Peer, CancellationTokenSource> interrupt, bool disconnected)
+            where T : Exception
+        {
+            var peer = new Peer(token);
+            await using var member = await Join(peer, "workers", []);
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var pending = member.ReceiveAsync(1, caller.Token);
+            await peer.NextAsync(Request.SimpleReceive);
+            interrupt(peer, caller);
+            await Reject<T>(pending);
+            Check(member.IsDisconnected == disconnected, "Incorrect subscriber termination classification.");
+            await member.DisposeAsync();
+            Check(member.IsDisconnected == disconnected, "Passive disposal changed the original failure.");
+        }
+
+        await Interrupt<EndOfStreamException>((peer, _) => peer.Disconnect(), true);
+        await Interrupt<RpcException>((peer, _) => peer.Disconnect(
+            new RpcException(new Status(StatusCode.Unavailable, "proxy disconnected"))), true);
+        await Interrupt<OperationCanceledException>((_, caller) => caller.Cancel(), false);
+        await Interrupt<IOException>((peer, _) => peer.Event(Wire.SubscriberEventType.SubscriberGroupDestroyed), false);
+        await manual.DisposeAsync();
+        Check(!manual.IsDisconnected, "Explicit disposal was mistaken for transport loss.");
+        var active = await Join(new Peer(token), "workers", []);
+        var count = topic.GetChannelCountAsync(token);
+        await owner.NextAsync(Request.GetChannelCount);
+        owner.Disconnect();
+        await Reject<EndOfStreamException>(count);
+        Check(active.IsDisconnected && !manual.IsDisconnected, "Lost topic stream revived a closed reader.");
+        await active.DisposeAsync();
+        Check(active.IsDisconnected, "Passive topic cleanup erased a binding loss.");
+        Console.WriteLine("Verified gRPC group modes, manual channels and disconnect evidence.");
+    }
+
+    private static async Task Reject<T>(Task operation) where T : Exception
+    {
+        try { await operation; }
+        catch (T) { return; }
+        throw new InvalidDataException($"Expected {typeof(T).Name}.");
     }
 
     private static async Task CheckControlsAsync(CancellationToken token)
@@ -324,8 +432,11 @@ internal static class GrpcTopicChecks
         public WriteOptions? WriteOptions { get; set; }
         public ProxyResponse Current { get; private set; } = null!;
         public Task CompleteAsync() => Task.CompletedTask;
+        internal void Disconnect(Exception? error = null) => _responses.Writer.TryComplete(error);
+
         public async Task<bool> MoveNext(CancellationToken token)
         {
+            if (!await _responses.Reader.WaitToReadAsync(token)) return false;
             Current = await _responses.Reader.ReadAsync(token);
             return true;
         }

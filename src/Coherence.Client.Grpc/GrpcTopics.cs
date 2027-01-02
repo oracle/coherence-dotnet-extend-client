@@ -146,26 +146,39 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
         }
     }
 
-    public async Task<ISubscriberTransport> OpenSubscriberAsync(string group, CancellationToken token)
+    public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
     {
         CheckActive();
+        // Java assigns anonymous subscribers locally. Its connector has no
+        // durable group allocation and can return an empty ownership list.
+        int[] selection = group == null && channels.Length == 0
+            ? Enumerable.Range(0, await GetChannelCountAsync(token).ConfigureAwait(false)).ToArray()
+            : channels.ToArray();
+        Array.Sort(selection);
         var stream = await connect(token).ConfigureAwait(false);
         try
         {
             CheckActive();
             var request = new Wire.EnsureSimpleSubscriberRequest
             {
-                Topic = name, SubscriberGroup = group, CompleteOnEmpty = true
+                Topic = name, Channels = { channels }, CompleteOnEmpty = true
             };
+            if (group != null)
+            {
+                request.SubscriberGroup = group;
+            }
             var info = await stream.TopicRequestAsync(Request.EnsureSimpleSubscriber, request,
                 response => response.Unpack<Wire.EnsureSubscriberResponse>(), token).ConfigureAwait(false);
-            if (info.ProxyId != stream.TopicProxyId || info.SubscriberId == null ||
-                info.GroupId is not { Id: 0 } || info.GroupId.Name != group)
+            // Java identifies an anonymous pseudo-group by its non-zero member timestamp.
+            bool matches = group == null
+                ? info.GroupId is { Id: > 0 } && !string.IsNullOrWhiteSpace(info.GroupId.Name)
+                : info.GroupId is { Id: 0 } && info.GroupId.Name == group;
+            if (info.ProxyId != stream.TopicProxyId || info.SubscriberId == null || !matches)
             {
                 throw new InvalidDataException("Invalid topic subscriber response.");
             }
             CheckActive();
-            return new Subscriber(stream, codec);
+            return new Subscriber(owner, stream, codec, selection, group == null);
         }
         catch
         {
@@ -233,8 +246,40 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
         public ValueTask DisposeAsync() => stream.DisposeAsync();
     }
 
-    private sealed class Subscriber(GrpcConnection stream, CacheCodec codec) : ISubscriberTransport
+    private sealed class Subscriber(GrpcConnection binding, GrpcConnection stream, CacheCodec codec,
+        int[] selection, bool anonymous)
+        : ISubscriberTransport
     {
+        // The topic and its child have independent streams. Either can observe
+        // a lost connection first. A previously retired child stays retired.
+        private volatile bool _lostBinding;
+        private bool BindingLost => binding.IsDisconnected && stream.IsOpen && !stream.TopicRetired;
+        public bool IsDisconnected => stream.IsDisconnected || _lostBinding || BindingLost;
+
+        private bool Accepts(int channel) =>
+            channel >= 0 && (selection.Length == 0 || Array.BinarySearch(selection, channel) >= 0);
+
+        public async Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token)
+        {
+            var query = new GrpcConnection.TopicCall();
+            var channels = await stream.TopicRequestAsync(Request.GetOwnedChannels, null,
+                message => message.Unpack<CollectionOfInt32>().Values.ToArray(), token, call: query).ConfigureAwait(false);
+            if (anonymous && channels.Length == 0)
+            {
+                channels = selection.ToArray();
+            }
+            Array.Sort(channels);
+            for (int i = 0; i < channels.Length; i++)
+            {
+                if (!Accepts(channels[i]) || (i > 0 && channels[i] == channels[i - 1]))
+                {
+                    throw new InvalidDataException("Invalid subscriber channel allocation.");
+                }
+            }
+            stream.RecordTopicOwnership(query, channels);
+            return channels;
+        }
+
         public async Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -255,7 +300,7 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
                 var deliveries = new List<TopicDelivery>(response.Values.Count);
                 foreach (var item in response.Values)
                 {
-                    if (item.Channel < 0 || item.Value.IsEmpty)
+                    if (!Accepts(item.Channel) || item.Value.IsEmpty)
                     {
                         throw new InvalidDataException("Invalid topic element.");
                     }
@@ -273,6 +318,24 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
             }
         }
 
+        private static Wire.ChannelAndPosition Address(TopicDelivery delivery) => new()
+        {
+            Channel = delivery.Channel,
+            Position = new Wire.TopicPosition
+            {
+                Position = Any.Pack(new Wire.PagedPosition
+                {
+                    Page = delivery.Position.Page, Offset = delivery.Position.Offset
+                })
+            }
+        };
+
+        // This reads group progress on the original subscriber. It does not
+        // require current channel ownership or restore the right to commit.
+        public Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token) =>
+            stream.TopicRequestAsync(Request.IsPositionCommitted, Address(delivery),
+                message => message.Unpack<BoolValue>().Value, token);
+
         public async Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -282,29 +345,15 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
             {
                 return new TopicCommitResult(TopicCommitStatus.Rejected);
             }
-            var query = new GrpcConnection.TopicCall();
-            var channels = await stream.TopicRequestAsync(Request.GetOwnedChannels, null,
-                message => message.Unpack<CollectionOfInt32>(), token, call: query).ConfigureAwait(false);
-            stream.RecordTopicOwnership(query, channels.Values);
-            if (!channels.Values.Contains(channel) || owner != stream.TopicOwner(channel))
+            var channels = await GetOwnedChannelsAsync(token).ConfigureAwait(false);
+            if (!channels.Contains(channel) || owner != stream.TopicOwner(channel))
             {
                 return new TopicCommitResult(TopicCommitStatus.Rejected);
             }
-            var request = new Wire.ChannelAndPosition
-            {
-                Channel = delivery.Channel,
-                Position = new Wire.TopicPosition
-                {
-                    Position = Any.Pack(new Wire.PagedPosition
-                    {
-                        Page = delivery.Position.Page, Offset = delivery.Position.Offset
-                    })
-                }
-            };
             var commit = new GrpcConnection.TopicCall(channel, owner);
             try
             {
-                return await stream.TopicRequestAsync(Request.CommitPosition, request,
+                return await stream.TopicRequestAsync(Request.CommitPosition, Address(delivery),
                     message => DecodeCommit(delivery, message.Unpack<Wire.CommitResponse>(),
                         owner == commit.AtReply?.Owner(channel)), token, "commit", commit).ConfigureAwait(false);
             }
@@ -335,6 +384,10 @@ internal sealed class GrpcTopic(string name, GrpcConnection owner,
             return new TopicCommitResult(status, position);
         }
 
-        public ValueTask DisposeAsync() => stream.DisposeAsync();
+        public ValueTask DisposeAsync()
+        {
+            if (BindingLost) _lostBinding = true;
+            return stream.DisposeAsync();
+        }
     }
 }

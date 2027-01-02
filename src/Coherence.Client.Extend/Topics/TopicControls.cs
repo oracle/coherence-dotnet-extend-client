@@ -46,14 +46,44 @@ internal sealed class TopicControls(string name, IChannel service, IChannel topi
                 var names = new SortedSet<string>(StringComparer.Ordinal);
                 foreach (var item in groups)
                 {
-                    if (item is not TopicWire.Group { Member: 0 } group || string.IsNullOrWhiteSpace(group.Name) ||
-                        !names.Add(group.Name))
+                    // The service also returns anonymous pseudo-groups while
+                    // their subscribers are connected. Only member zero is durable.
+                    if (item is not TopicWire.Group group || group.Member < 0 || string.IsNullOrWhiteSpace(group.Name) ||
+                        (group.Member == 0 && !names.Add(group.Name)))
                     {
                         throw new InvalidDataException("Invalid subscriber group identity.");
                     }
                 }
                 return names.ToArray();
             }, token);
+    }
+
+    internal Task<string> EnsureSubscriberAsync(string? group, int[] channels, CancellationToken token)
+    {
+        CheckOpen();
+        return TopicRequest.SendAsync(service, TopicRequest.EnsureSimpleSubscriber, w =>
+        {
+            w.WriteString(1, name);
+            w.WriteBoolean(12, true); // CompleteOnEmpty
+            if (group != null)
+            {
+                w.WriteString(13, group);
+            }
+            if (channels.Length != 0)
+            {
+                w.WriteInt32Array(14, channels);
+            }
+        }, r =>
+        {
+            if (r.Result is not object[] { Length: 3 } result ||
+                result is not [string uri, TopicWire.Subscriber, TopicWire.Group id] ||
+                (group == null ? id.Member <= 0 || string.IsNullOrWhiteSpace(id.Name)
+                               : id.Member != 0 || id.Name != group))
+            {
+                throw new InvalidDataException("Invalid Extend subscriber configuration.");
+            }
+            return uri;
+        }, token);
     }
 
     internal Task EnsureSubscriberGroupAsync(string group, CancellationToken token) =>

@@ -47,6 +47,7 @@ await using (var session = await builder.ConnectAsync(token))
     {
         await ExerciseAsync(session, args[2], token);
         await CheckReassignmentAsync(session, token);
+        await CheckModesAsync(session, token);
         await CheckCapacityAsync(session, token);
         await CheckLifecycleAsync(session, token);
         await CheckRecoveryAsync(session, args[0] == "grpc", args[2], token);
@@ -103,6 +104,59 @@ static async Task ExerciseAsync(ICoherenceSession session, string work, Cancella
     await Reject<ObjectDisposedException>(() => subscriber.ReceiveAsync(1, token));
 }
 
+static async Task CheckModesAsync(ICoherenceSession session, CancellationToken token)
+{
+    await using var topic = await session.GetTopicAsync<long>("modes", token);
+    var count = await topic.GetChannelCountAsync(token);
+    Check(count == 2, "Unexpected number of channels");
+    await Reject<ArgumentException>(() => topic.CreateSubscriberAsync(new TopicSubscriberOptions { Group = " " }, token));
+    foreach (int[] invalid in new int[][] { [], [-1], [count], [0, 0] })
+    {
+        await Reject<ArgumentException>(() => topic.CreateSubscriberAsync(
+            new TopicSubscriberOptions { Group = "invalid", Channels = invalid }, token));
+    }
+
+    int[] requested = [1];
+    var opening = topic.CreateSubscriberAsync(new TopicSubscriberOptions { Group = "selected", Channels = requested }, token);
+    requested[0] = 0;
+    await using var selected = await opening;
+    await using var all = await topic.CreateSubscriberAsync(new TopicSubscriberOptions(), token);
+    await using var subset = await topic.CreateSubscriberAsync(new TopicSubscriberOptions { Channels = [1] }, token);
+    Check(selected.Group == "selected" && all.Group == null && subset.Group == null, "Incorrect subscriber identity");
+    Check((await topic.GetSubscriberGroupsAsync(token)).SequenceEqual(["selected"]), "Unexpected durable group");
+    Check((await all.GetOwnedChannelsAsync(token)).Order().SequenceEqual([0, 1]), "Missing anonymous channels");
+    foreach (var reader in new[] { selected, subset })
+    {
+        Check((await reader.GetOwnedChannelsAsync(token)).SequenceEqual([1]), "Incorrect selected channel");
+    }
+
+    await using var writer = await topic.CreatePublisherAsync(token);
+    var zero = await writer.PublishAsync(301L, 0, token);
+    var one = await writer.PublishAsync(302L, 1, token);
+    var first = await NextAsync(all, token);
+    var second = await NextAsync(all, token);
+    var ordered = new[] { first, second }.OrderBy(row => row.Channel).ToArray();
+    Check(ordered[0].Channel == 0 && ordered[0].Value == 301 && ordered[0].Position == zero.Position &&
+          ordered[1].Channel == 1 && ordered[1].Value == 302 && ordered[1].Position == one.Position,
+          "Default anonymous subscription missed a publication");
+    foreach (var reader in new[] { selected, subset })
+    {
+        var row = await NextAsync(reader, token);
+        Check(row.Channel == 1 && row.Value == 302 && row.Position == one.Position, "Incorrect channel delivery");
+        Check(!await row.IsCommittedAsync(token), "Unexpected initial commit");
+        await CommitAsync(row, token);
+        Check(await row.IsCommittedAsync(token), "Missed committed position");
+        Check((await reader.ReceiveAsync(2, token)).Count == 0, "Delivery on unselected channel");
+    }
+    Check(!await first.IsCommittedAsync(token), "Commit changed another subscriber's progress");
+    await all.DisposeAsync();
+    await Reject<ObjectDisposedException>(() => first.IsCommittedAsync(token));
+    await using var fresh = await topic.CreateSubscriberAsync(new TopicSubscriberOptions(), token);
+    await writer.PublishAsync(303L, 1, token);
+    Check((await NextAsync(fresh, token)).Value == 303, "New anonymous reader inherited old deliveries");
+    Console.WriteLine("Verified anonymous subscriptions, channel selection, independent progress and committed positions.");
+}
+
 static async Task CheckRecoveryAsync(ICoherenceSession witness, bool grpc, string work, CancellationToken token)
 {
     await using var link = new TopicFaultLink(grpc);
@@ -124,10 +178,15 @@ static async Task CheckRecoveryAsync(ICoherenceSession witness, bool grpc, strin
     await using var original = await client.GetTopicAsync<long>("recover", token);
     await using var writer = await original.CreatePublisherAsync(token);
     await using var reader = await original.CreateSubscriberAsync("resume", token);
+    await using var auto = await client.OpenRecoveringSubscriberAsync<long>("recover",
+        new TopicSubscriberOptions { Group = "auto", Channels = [1] }, maxRecoveries: 1, cancellationToken: token);
     var accepted = await writer.PublishAsync(101L, 1, token);
     var previous = await NextAsync(reader, token);
     Check(previous.Value == 101 && previous.Position == accepted.Position, "Missing initial delivery");
     await CommitAsync(previous, token);
+    var initial = await NextAsync(auto, token);
+    Check(initial.Position == previous.Position && initial.Value == 101, "Missing automatic reader delivery");
+    await CommitAsync(initial, token);
     Check(await independent.GetRemainingMessagesAsync("resume", token) == 0, "Initial commit was not visible");
 
     // The server must apply the next offer before we cut the connection.
@@ -149,6 +208,14 @@ static async Task CheckRecoveryAsync(ICoherenceSession witness, bool grpc, strin
     while (original.IsActive) await Task.Delay(20, token);
     await Reject<ObjectDisposedException>(() => previous.CommitAsync(token));
 
+    var automatic = await NextAsync(auto, token);
+    Check(auto.RecoveryCount == 1 && automatic.Value == 102 && automatic.Channel == 1 &&
+        (await auto.GetOwnedChannelsAsync(token)).SequenceEqual([1]), "Automatic reader lost its position or selection");
+    await Reject<ObjectDisposedException>(() => initial.CommitAsync(token));
+    await CommitAsync(automatic, token);
+    Check(await independent.GetRemainingMessagesAsync("auto", token) == 0, "Automatic resume left a backlog");
+    Console.WriteLine("Verified bounded reader recovery with a selected channel and a stale receipt.");
+
     // Reopen on the same session and resume the group from its last commit.
     await using var recovered = await client.GetTopicAsync<long>("recover", token);
     Check(!ReferenceEquals(original, recovered) && recovered.IsActive, "Retained failed topic binding");
@@ -164,6 +231,8 @@ static async Task CheckRecoveryAsync(ICoherenceSession witness, bool grpc, strin
     await independent.DestroyAsync(token);
     while (recovered.IsActive) await Task.Delay(20, token);
     await Reject<ObjectDisposedException>(() => row.CommitAsync(token));
+    await Reject<ObjectDisposedException>(() => auto.ReceiveAsync(1, token));
+    Check(auto.RecoveryCount == 1, "Reopened a destroyed topic");
     await using var replacement = await client.GetTopicAsync<long>("recover", token);
     await Reject<ObjectDisposedException>(() => recovered.DestroyAsync(token));
     Check(replacement.IsActive && (await replacement.GetSubscriberGroupsAsync(token)).Count == 0,

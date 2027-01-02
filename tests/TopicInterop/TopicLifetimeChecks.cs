@@ -13,6 +13,7 @@ internal static class TopicLifetimeChecks
 {
     internal static async Task RunAsync()
     {
+        await CheckRecoveryAsync();
         // A provider that completes an open after cancellation must not orphan a resource.
         var pending = new TaskCompletionSource<ITopicTransport>(TaskCreationOptions.RunContinuationsAsynchronously);
         var late = new Probe();
@@ -87,6 +88,58 @@ internal static class TopicLifetimeChecks
         Console.WriteLine("Verified cancellation, unreadable values and reacquisition after uncertain or early destroy.");
     }
 
+    private static async Task CheckRecoveryAsync()
+    {
+        var first = new Probe();
+        var second = new Probe();
+        var gone = new Probe { Groups = ["Group"] };
+        var queue = new Queue<Probe>([first, second, gone]);
+        await using var client = new CoherenceSession(new Session(() => Task.FromResult<ITopicTransport>(queue.Dequeue())));
+        await Reject<ArgumentException>(() => client.OpenRecoveringSubscriberAsync<long>("test", new TopicSubscriberOptions(), 1));
+        await Reject<ArgumentOutOfRangeException>(() => client.OpenRecoveringSubscriberAsync<long>("test", "group", 0));
+        int[] channels = [1];
+        await using var auto = await client.OpenRecoveringSubscriberAsync<long>("test",
+            new TopicSubscriberOptions { Group = "group", Channels = channels }, 1);
+        channels[0] = 0;
+        var old = (await auto.ReceiveAsync()).Single();
+        using var cancel = new CancellationTokenSource();
+        await cancel.CancelAsync();
+        first.DropOnReceive = true;
+        await Reject<OperationCanceledException>(() => auto.ReceiveAsync(1, cancel.Token));
+        await Reject<ArgumentOutOfRangeException>(() => auto.ReceiveAsync(0));
+        Check(first.IsActive && auto.RecoveryCount == 0, "Invalid request caused a reconnect");
+        var row = (await auto.ReceiveAsync()).Single();
+        Check(row.Value == 1 && auto.RecoveryCount == 1 && second.Selection.SequenceEqual([1]),
+            "Failed to rejoin after losing the receive reply");
+        await Reject<ObjectDisposedException>(() => old.CommitAsync());
+        await Reject<ObjectDisposedException>(() => old.IsCommittedAsync());
+        await using var observer = await client.OpenRecoveringSubscriberAsync<long>("test", "group", 3);
+        second.Disconnect();
+        await Reject<IOException>(() => auto.ReceiveAsync());
+        Check(queue.Count == 1 && auto.RecoveryCount == 1, "Reconnect crossed its budget");
+        await Reject<InvalidOperationException>(() => observer.ReceiveAsync());
+        await Reject<IOException>(() => observer.ReceiveAsync());
+        Check(gone.Opens == 0 && observer.RecoveryCount == 0, "Recovered into another group");
+
+        // Disposal during rejoin must also close a late reader.
+        var original = new Probe();
+        var next = new Probe { OpenReply = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        queue.Enqueue(original);
+        queue.Enqueue(next);
+        var pending = await client.OpenRecoveringSubscriberAsync<long>("late", "group", 1);
+        original.Disconnect();
+        var receiving = pending.ReceiveAsync();
+        await next.Started.Task;
+        var closing = pending.DisposeAsync().AsTask();
+        await next.Cancelled.Task;
+        next.OpenReply.SetResult(next);
+        await Reject<OperationCanceledException>(() => receiving);
+        await closing;
+        Check(next.Closes == 1 && pending.RecoveryCount == 0, "Disposed reader leaked a late replacement");
+        await Reject<ObjectDisposedException>(() => pending.ReceiveAsync());
+        Console.WriteLine("Verified bounded rejoin, missing group, stale progress and disposal during reconnect.");
+    }
+
     private static async Task<T> Reject<T>(Func<Task> operation) where T : Exception
     {
         try { await operation(); }
@@ -119,8 +172,23 @@ internal static class TopicLifetimeChecks
         internal int Destroys;
         internal TaskCompletionSource? DestroyReply;
         public bool IsActive { get; private set; } = true;
-        public Task<int> GetChannelCountAsync(CancellationToken token) => throw new NotSupportedException();
-        public Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken token) => throw new NotSupportedException();
+        public bool IsDisconnected { get; private set; }
+        internal bool DropOnReceive;
+        internal string[] Groups = ["group"];
+        internal int[] Selection = [];
+        internal int Opens;
+        internal TaskCompletionSource<ISubscriberTransport>? OpenReply;
+        internal readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void Disconnect()
+        {
+            IsActive = false;
+            IsDisconnected = true;
+        }
+
+        public Task<int> GetChannelCountAsync(CancellationToken token) => Task.FromResult(2);
+        public Task<IReadOnlyList<string>> GetSubscriberGroupsAsync(CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<string>>(Groups);
         public Task EnsureSubscriberGroupAsync(string group, CancellationToken token) => throw new NotSupportedException();
         public Task DestroySubscriberGroupAsync(string group, CancellationToken token) => throw new NotSupportedException();
         public Task<long> GetRemainingMessagesAsync(string group, CancellationToken token) => throw new NotSupportedException();
@@ -138,14 +206,31 @@ internal static class TopicLifetimeChecks
         private int _offset;
         public Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token) =>
             Task.FromResult<IPublisherTransport>(this);
-        public Task<ISubscriberTransport> OpenSubscriberAsync(string group, CancellationToken token) =>
-            Task.FromResult<ISubscriberTransport>(this);
+        public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
+        {
+            ++Opens;
+            Selection = channels;
+            if (OpenReply == null) return this;
+            using var registration = token.Register(() => Cancelled.TrySetResult());
+            Started.SetResult();
+            return await OpenReply.Task;
+        }
+
+        public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<int>>([0, 1]);
 
         public Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token)
         {
+            if (DropOnReceive)
+            {
+                Disconnect();
+                throw new IOException("Lost reply");
+            }
             object value = _offset == 0 ? 1L : "invalid";
             return Task.FromResult<IReadOnlyList<TopicDelivery>>([new(1, new(1, _offset++), value)]);
         }
+
+        public Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token) => Task.FromResult(false);
 
         public Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token) =>
             throw new InvalidDataException("Unexpected commit");

@@ -168,20 +168,20 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
         return new Publisher(channel, receiver, batchBytes, count);
     }
 
-    public async Task<ISubscriberTransport> OpenSubscriberAsync(string group, CancellationToken token)
+    public async Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token)
     {
         _controls.CheckOpen();
-        var result = await TopicRequest.SendAsync(_service, TopicRequest.EnsureSimpleSubscriber, w =>
+        // Java's connector reports only group assignments. An anonymous
+        // subscriber instead owns its selected channels for its lifetime.
+        int[]? anonymous = null;
+        if (group == null)
         {
-            w.WriteString(1, _name);
-            w.WriteBoolean(12, true); // CompleteOnEmpty
-            w.WriteString(13, group);
-        }, r => (object[])r.Result, token).ConfigureAwait(false);
-        if (result is not [string uri, TopicWire.Subscriber, TopicWire.Group { Member: 0 } id] || id.Name != group)
-        {
-            throw new InvalidDataException("Invalid Extend subscriber configuration.");
+            anonymous = channels.Length == 0
+                ? Enumerable.Range(0, await GetChannelCountAsync(token).ConfigureAwait(false)).ToArray()
+                : channels;
         }
-        var receiver = new TopicReceiver();
+        string uri = await _controls.EnsureSubscriberAsync(group, channels, token).ConfigureAwait(false);
+        var receiver = new TopicReceiver(anonymous);
         var channel = await AcceptAsync(uri, receiver, token).ConfigureAwait(false);
         return new Subscriber(channel, receiver);
     }
@@ -238,8 +238,31 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
         public ValueTask DisposeAsync() => new(Task.Run(channel.Close));
     }
 
-    private sealed class Subscriber(IChannel channel, TopicReceiver receiver) : ISubscriberTransport
+    internal sealed class Subscriber(IChannel channel, TopicReceiver receiver) : ISubscriberTransport
     {
+        private readonly IConnection _connection = channel.Connection;
+
+        public bool IsDisconnected => receiver.IsDisconnected(_connection);
+
+        public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            receiver.CheckOpen();
+            return TopicRequest.SendAsync<IReadOnlyList<int>>(channel, TopicRequest.GetOwnedChannels, null,
+                r => r.OwnedChannels ?? throw new InvalidDataException("Invalid topic channel assignment."), token);
+        }
+
+        public Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token)
+        {
+            receiver.CheckOpen();
+            return TopicRequest.SendAsync(channel, TopicRequest.IsCommitted, w =>
+            {
+                w.WriteInt32(10, delivery.Channel);
+                w.WriteObject(11, delivery.Position);
+            }, r => r.Result is bool committed
+                ? committed : throw new InvalidDataException("Invalid topic commit query response."), token);
+        }
+
         public Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token)
         {
             receiver.CheckOpen();
@@ -265,8 +288,7 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
             }
             // Consult the current assignment and re-check the original delivery
             // generation. The same channel may have been lost and regained.
-            await TopicRequest.SendAsync(channel, TopicRequest.GetOwnedChannels, null, _ => true, token)
-                .ConfigureAwait(false);
+            await GetOwnedChannelsAsync(token).ConfigureAwait(false);
             receiver.CheckOpen();
             if (owner != receiver.Current.Owner(delivery.Channel))
             {
@@ -294,6 +316,10 @@ internal sealed class ExtendTopic : RemoteService, ITopicTransport
             }, token, "commit").ConfigureAwait(false);
         }
 
-        public ValueTask DisposeAsync() => new(Task.Run(channel.Close));
+        public ValueTask DisposeAsync()
+        {
+            receiver.Close(TopicReceiver.ConnectionLost(_connection));
+            return new ValueTask(Task.Run(channel.Close));
+        }
     }
 }

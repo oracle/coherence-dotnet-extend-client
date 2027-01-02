@@ -22,7 +22,7 @@ internal interface ITopicTransport : IAsyncDisposable
     Task<long> GetRemainingMessagesAsync(string group, CancellationToken token);
     Task DestroyAsync(CancellationToken token);
     Task<IPublisherTransport> OpenPublisherAsync(CancellationToken token);
-    Task<ISubscriberTransport> OpenSubscriberAsync(string group, CancellationToken token);
+    Task<ISubscriberTransport> OpenSubscriberAsync(string? group, int[] channels, CancellationToken token);
 }
 
 internal interface IPublisherTransport : IAsyncDisposable
@@ -30,9 +30,17 @@ internal interface IPublisherTransport : IAsyncDisposable
     Task<TopicPublishResult> PublishAsync(int channel, object value, CancellationToken token);
 }
 
-internal interface ISubscriberTransport : IAsyncDisposable
+// A closed group, malformed response or cancellation is not evidence of a lost connection.
+internal interface ISubscriberConnection
 {
+    bool IsDisconnected { get; }
+}
+
+internal interface ISubscriberTransport : IAsyncDisposable, ISubscriberConnection
+{
+    Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token);
     Task<IReadOnlyList<TopicDelivery>> ReceiveAsync(int limit, CancellationToken token);
+    Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token);
     Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token);
 }
 

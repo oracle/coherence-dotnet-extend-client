@@ -59,6 +59,7 @@ internal sealed class TopicRequest(int type, Action<IPofWriter>? fields) : Reque
     internal const int Publish = 7;
     internal const int GetOwnedChannels = 13;
     internal const int Commit = 17;
+    internal const int IsCommitted = 19;
     internal const int SimpleReceive = 26;
 
     public override int TypeId => type;
@@ -115,6 +116,7 @@ internal sealed class TopicReply : Response
     public override bool ExecuteInOrder => true;
 
     internal TopicAssignment? Assignment { get; private set; }
+    internal IReadOnlyList<int>? OwnedChannels { get; private set; }
 
     public override void ReadExternal(IPofReader reader)
     {
@@ -138,7 +140,7 @@ internal sealed class TopicReply : Response
         {
             if (Channel.GetRequest(RequestId)?.TypeId == TopicRequest.GetOwnedChannels)
             {
-                receiver.Assign(((ICollection)Result).Cast<int>());
+                OwnedChannels = receiver.RecordOwnership(Result);
             }
             Assignment = receiver.Current;
         }
@@ -183,32 +185,92 @@ internal sealed class TopicEvent(int type) : Message
 
 internal sealed class TopicReceiver : IReceiver
 {
+    private readonly int[]? _anonymous;
+
+    internal TopicReceiver(int[]? anonymous = null)
+    {
+        if (anonymous != null)
+        {
+            _anonymous = anonymous.ToArray();
+            Assign(_anonymous);
+        }
+    }
+
     public string Name => null!;
     public IProtocol Protocol => TopicProtocol.Named;
 
     public void RegisterChannel(IChannel channel) { }
-    public void UnregisterChannel(IChannel channel) => Close();
-    public void OnChannelClosed(IChannel channel) => Close();
+    public void UnregisterChannel(IChannel channel) => Close(ConnectionLost(channel.Connection));
+    public void OnChannelClosed(IChannel channel) => Close(ConnectionLost(channel.Connection));
 
+    // Classic publishes Connection.Closing before cancelling the pending
+    // requests, then closes the channels before clearing Connection.IsOpen.
+    internal static bool ConnectionLost(IConnection connection) =>
+        !connection.IsOpen || connection is Connection { Closing: not null };
+
+    internal bool IsDisconnected(IConnection connection)
+    {
+        if (ConnectionLost(connection))
+        {
+            Close(disconnected: true);
+        }
+        return Volatile.Read(ref _termination) == Disconnected;
+    }
+
+    private const int Active = 0;
+    private const int Disconnected = 1;
+    private const int Retired = 2;
+    private int _termination;
     private volatile TopicAssignment _current = new();
-    private volatile bool _closed;
     internal TopicAssignment Current => _current;
-    internal bool IsActive => !_closed;
+    internal bool IsActive => Volatile.Read(ref _termination) == Active;
 
     internal void Assign(IEnumerable<int> channels) => _current = new TopicAssignment(_current, channels);
 
+    internal IReadOnlyList<int>? RecordOwnership(object result)
+    {
+        // Java tracks durable allocations on the connector. An anonymous
+        // subscriber can report an empty connector allocation even while
+        // receiving its locally assigned channels.
+        if (result is ICollection channels)
+        {
+            var owned = new SortedSet<int>();
+            foreach (object item in channels)
+            {
+                if (item is not int c || c < 0 || !owned.Add(c) ||
+                    (_anonymous != null && Array.BinarySearch(_anonymous, c) < 0))
+                {
+                    Assign([]);
+                    return null;
+                }
+            }
+            int[] effective = owned.Count == 0 && _anonymous != null ? _anonymous.ToArray() : owned.ToArray();
+            Assign(effective);
+            return effective;
+        }
+        // Revoke the previous allocation before the awaiting caller sees
+        // a malformed reply. Validation failures stay off the reader thread.
+        Assign([]);
+        return null;
+    }
+
     internal void CheckOpen()
     {
-        if (_closed)
+        if (!IsActive)
         {
             throw new InvalidOperationException("The Extend topic channel is closed. Reopen the handle.");
         }
     }
 
-    internal void Close()
+    internal void Close(bool disconnected = false)
     {
-        _closed = true;
-        _current = new TopicAssignment();
+        // Preserve the first reason across cleanup. A subsequent session
+        // close must not turn a peer destroy into a recoverable disconnect,
+        // or erase a physical loss while the old topic is being replaced.
+        if (Interlocked.CompareExchange(ref _termination, disconnected ? Disconnected : Retired, Active) == Active)
+        {
+            _current = new TopicAssignment();
+        }
     }
 
     public void OnMessage(IMessage message)

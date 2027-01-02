@@ -61,7 +61,9 @@ internal static class ExtendTopicChecks
         DispatchChecks();
         ControlChecks();
         PublishChecks();
-        Console.WriteLine("Verified Extend topic generations, PageElement framing, protocol rejection, dispatch, lifecycle and full results.");
+        SubscriberChecks();
+        SubscriberDisconnectChecks();
+        Console.WriteLine("Verified Extend topic generations, PageElement framing, protocol rejection, dispatch, lifecycle, full results and subscriber controls.");
     }
 
     private sealed class Peer : TcpInitiator
@@ -129,13 +131,14 @@ internal static class ExtendTopicChecks
     private sealed class Harness
     {
         internal Peer Peer { get; } = new();
-        internal TopicReceiver Receiver { get; } = new();
+        internal TopicReceiver Receiver { get; }
         internal TestChannel Topic { get; }
         internal TestChannel Service { get; }
         internal TopicControls Controls { get; }
 
-        internal Harness()
+        internal Harness(int[]? anonymous = null)
         {
+            Receiver = new TopicReceiver(anonymous);
             var connection = new Connection { ConnectionManager = Peer, IsOpen = true };
             Service = new TestChannel { Id = 1, Connection = connection, IsOpen = true };
             Topic = new TestChannel
@@ -145,12 +148,13 @@ internal static class ExtendTopicChecks
             Controls = new TopicControls("orders", Service, Topic, Receiver);
         }
 
-        internal void Expect(IChannel channel, int requestId, object? result, Action? beforeReply = null)
+        internal void Expect(IChannel channel, int requestId, object? result, Action? beforeReply = null,
+            Action<IPofReader>? fields = null)
         {
             Peer.OnPost = request =>
             {
                 Check(request.Channel == channel && request.TypeId == requestId, "Incorrect topic request routing");
-                if (requestId != 7)
+                if (fields != null || requestId is 1 or 2 or 3 or 6)
                 {
                     // Independent POF field numbers distinguish the topic name
                     // on the service from the group on the accepted topic.
@@ -159,10 +163,17 @@ internal static class ExtendTopicChecks
                     new Codec().Encode(channel, request, output);
                     stream.Position = 0;
                     using var input = new DataReader(stream);
-                    var reader = new PofStreamReader.UserTypeReader(input, new SimplePofContext(),
+                    var reader = new PofStreamReader.UserTypeReader(input, TopicWire.Instance,
                         input.ReadPackedInt32(), input.ReadPackedInt32());
-                    Check(channel == Service ? reader.ReadString(1) == "orders" : reader.ReadString(10) == "reader",
-                        "Incorrect topic or subscriber group on the wire");
+                    if (fields != null)
+                    {
+                        fields(reader);
+                    }
+                    else
+                    {
+                        Check(channel == Service ? reader.ReadString(1) == "orders" : reader.ReadString(10) == "reader",
+                            "Incorrect topic or subscriber group on the wire");
+                    }
                 }
                 beforeReply?.Invoke();
                 ((Channel)channel).Receive(new TopicReply
@@ -186,7 +197,10 @@ internal static class ExtendTopicChecks
         h.Expect(h.Service, 6, new[] { new TopicWire.Group("beta", 0), new TopicWire.Group("alpha", 0) });
         Check(h.Controls.GetSubscriberGroupsAsync(default).GetAwaiter().GetResult().SequenceEqual(["alpha", "beta"]),
             "Incorrect durable subscriber groups");
-        h.Expect(h.Service, 6, new[] { new TopicWire.Group("anonymous", 7) });
+        h.Expect(h.Service, 6, new[] { new TopicWire.Group("reader", 0), new TopicWire.Group("1", 7) });
+        Check(h.Controls.GetSubscriberGroupsAsync(default).GetAwaiter().GetResult().SequenceEqual(["reader"]),
+            "An anonymous reader leaked into the durable group list");
+        h.Expect(h.Service, 6, new[] { new TopicWire.Group("reader", 0), new TopicWire.Group("reader", 0) });
         Throws<InvalidDataException>(() => Wait(h.Controls.GetSubscriberGroupsAsync(default)));
         h.Expect(h.Topic, 2, null);
         Wait(h.Controls.EnsureSubscriberGroupAsync("reader", default));
@@ -207,7 +221,7 @@ internal static class ExtendTopicChecks
         });
         Wait(h.Controls.DestroyAsync(default));
         Throws<InvalidOperationException>(() => Wait(h.Controls.DestroyAsync(default)));
-        Check(h.Peer.Posts == 9, "Stale destruction reached the service");
+        Check(h.Peer.Posts == 10, "Stale destruction reached the service");
 
         h = new Harness();
         h.Receiver.OnMessage(new TopicEvent(4));
@@ -236,6 +250,102 @@ internal static class ExtendTopicChecks
         };
         Throws<UncertainTopicOperationException>(() => Wait(h.Controls.DestroyAsync(lost.Token)));
         Check(h.Peer.Posts == 1, "A destroy event cannot confirm or replay a lost service reply");
+    }
+
+    private static void SubscriberChecks()
+    {
+        var h = new Harness();
+        const string uri = "channel:42#NamedTopicProtocol";
+        object[] Reply(string name, long member) => [uri, new TopicWire.Subscriber(42), new TopicWire.Group(name, member)];
+        h.Expect(h.Service, 12, Reply("1", 22), fields: reader =>
+        {
+            Check(reader.ReadString(1) == "orders" && reader.ReadBoolean(12) && reader.ReadString(13) == null &&
+                reader.ReadInt32Array(14).SequenceEqual([1, 3]), "Anonymous subscription channel selection changed");
+        });
+        Wait(h.Controls.EnsureSubscriberAsync(null, [1, 3], default));
+        h.Expect(h.Service, 12, Reply("reader", 0), fields: reader =>
+        {
+            Check(reader.ReadString(13) == "reader" && reader.ReadInt32Array(14) == null,
+                "Named automatic subscription must omit channel selection");
+        });
+        Wait(h.Controls.EnsureSubscriberAsync("reader", [], default));
+        h.Expect(h.Service, 12, Reply("reader", 0));
+        Throws<InvalidDataException>(() => Wait(h.Controls.EnsureSubscriberAsync(null, [], default)));
+        h.Expect(h.Service, 12, Reply("reader", 22));
+        Throws<InvalidDataException>(() => Wait(h.Controls.EnsureSubscriberAsync("reader", [1], default)));
+
+        var subscriber = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
+        h.Expect(h.Topic, 13, new[] { 0, 1 });
+        var owned = subscriber.GetOwnedChannelsAsync(default).GetAwaiter().GetResult();
+        Check(owned.SequenceEqual([0, 1]), "Missing named subscriber assignment");
+        var position = new TopicPosition(9007199254740993L, 7);
+        var delivery = new TopicDelivery(1, position, 42L, h.Receiver.Current);
+        foreach (bool expected in new[] { false, true })
+        {
+            h.Expect(h.Topic, 19, expected, fields: reader =>
+                Check(reader.ReadInt32(10) == 1 && position.Equals(reader.ReadObject(11)),
+                    "Commit query lost channel or page precision"));
+            Check(subscriber.IsCommittedAsync(delivery, default).GetAwaiter().GetResult() == expected,
+                "Commit query lost the Boolean reply");
+        }
+        h.Expect(h.Topic, 19, 0);
+        Throws<InvalidDataException>(() => Wait(subscriber.IsCommittedAsync(delivery, default)));
+        h.Expect(h.Topic, 13, new[] { 0 });
+        Wait(subscriber.GetOwnedChannelsAsync(default));
+        h.Expect(h.Topic, 13, new[] { 0, 1 });
+        Wait(subscriber.GetOwnedChannelsAsync(default));
+        var posts = h.Peer.Posts;
+        Check(subscriber.CommitAsync(delivery, default).GetAwaiter().GetResult().Status == TopicCommitStatus.Rejected &&
+            h.Peer.Posts == posts, "A regained channel revived a stale delivery");
+
+        h = new Harness([1]);
+        var anonymous = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
+        h.Expect(h.Topic, 13, Array.Empty<int>());
+        Check(anonymous.GetOwnedChannelsAsync(default).GetAwaiter().GetResult().SequenceEqual([1]),
+            "Anonymous ownership must reflect the selected channel");
+        delivery = new TopicDelivery(1, position, 42L, h.Receiver.Current);
+        h.Expect(h.Topic, 13, Array.Empty<int>(), () =>
+            h.Expect(h.Topic, 17, new object[] { new TopicWire.Committed(1, position, "Committed"), position }));
+        Check(anonymous.CommitAsync(delivery, default).GetAwaiter().GetResult().Status == TopicCommitStatus.Committed &&
+            h.Peer.Posts == 3, "An empty connector assignment revoked an anonymous receipt");
+        h.Expect(h.Topic, 13, new[] { 0 });
+        Throws<InvalidDataException>(() => Wait(anonymous.GetOwnedChannelsAsync(default)));
+    }
+
+    private static void SubscriberDisconnectChecks()
+    {
+        var h = new Harness();
+        var subscriber = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
+        Event(h.Receiver, [10, 0x41, 8, 0x40]);
+        Check(!subscriber.IsDisconnected, "Connector disconnect is not a physical transport failure");
+        ((Connection)h.Topic.Connection).IsOpen = false;
+        h.Receiver.OnChannelClosed(h.Topic);
+        Wait(subscriber.DisposeAsync().AsTask());
+        Check(subscriber.IsDisconnected, "Cleanup erased the original connection loss");
+
+        foreach (var disposition in new[] { "disposed", "group destroyed", "cursor fault", "peer closed" })
+        {
+            h = new Harness();
+            subscriber = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
+            switch (disposition)
+            {
+                case "disposed":
+                    Wait(subscriber.DisposeAsync().AsTask());
+                    break;
+                case "group destroyed":
+                    Event(h.Receiver, [0x40]);
+                    break;
+                case "cursor fault":
+                    h.Expect(h.Topic, 26, "malformed");
+                    Throws<InvalidDataException>(() => Wait(subscriber.ReceiveAsync(1, default)));
+                    break;
+                case "peer closed":
+                    h.Receiver.OnChannelClosed(h.Topic);
+                    break;
+            }
+            ((Connection)h.Topic.Connection).IsOpen = false;
+            Check(!subscriber.IsDisconnected, $"Later connection loss made '{disposition}' recoverable");
+        }
     }
 
     private static void PublishChecks()
