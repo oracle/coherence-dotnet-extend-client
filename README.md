@@ -58,7 +58,7 @@ For more details on how to obtain and use Coherence, please see the Coherence CE
 ## Getting Started
 
 For the async-first development preview, see [Typed Coherence sessions](assets/nuget-client-readme.md) and the [experimental gRPC provider](src/Coherence.Client.Grpc/README.md).
-Check the [server and provider matrix](doc/client-support.md), run the [order migration sample](samples/OrderMigration/README.md), or [generate the API reference](tools/client-api/README.md).
+Check the [server and provider matrix](doc/client-support.md), run the [order migration sample](samples/OrderMigration/README.md), or [download or generate the API reference](tools/client-api/README.md).
 For portable models, scalar serialization and binary key decoration without a client dependency, see the [standalone POF preview](src/Coherence.Pof/README.md).
 To use instrumented Java `@PortableType` classes, see [Generating compatible C# models](tools/portable-type/README.md).
 In a source checkout, reference [Coherence.Client.Extend](src/Coherence.Client.Extend/Coherence.Client.Extend.csproj) to try the new API alongside the classic client. The [implementation plan](.github/plans/dotnet-client-modernization.md) describes the remaining phases.
@@ -392,7 +392,13 @@ The check packs `Coherence.Pof` into a temporary feed, restores with an empty pa
 
 ## Documentation
 
-To build Coherence for .NET API documentation, run the following command.  The API documentation can be viewed using Microsoft help viewer.
+For the typed .NET 10 and 11 APIs, download the `client-api-<version>-<commit>` artifact from a
+[CI Build](https://github.com/oracle/coherence-dotnet-extend-client/actions/workflows/build.yml) run.
+Extract the archive and open `index.html`. The [offline preview guide](tools/client-api/README.md)
+explains how to build and check the same bundle locally.
+
+To build the classic API documentation with DocFX, run the following commands.
+
 ```
 cd doc
 docfx docfx.json

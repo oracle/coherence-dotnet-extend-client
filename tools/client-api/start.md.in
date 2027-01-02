@@ -1,0 +1,27 @@
+# Coherence for .NET
+
+Use one asynchronous API to work with caches and Topics over Extend or gRPC. Choose a provider when you create a session. Existing applications can keep the synchronous classic API.
+
+## Choose a starting point
+
+| Goal | Guide |
+| --- | --- |
+| Check your server version and provider | [Support matrix](../../doc/client-support.md) |
+| Open a session and access a typed cache | [Typed sessions](../../assets/nuget-client-readme.md) |
+| Connect directly to a gRPC proxy | [gRPC provider](../../src/Coherence.Client.Grpc/README.md) |
+| Exchange values with Java | [Portable objects](../../src/Coherence.Pof/README.md) |
+| Move an order from classic Extend to typed Extend and gRPC | [Migration sample and source](../../samples/OrderMigration/README.md) |
+| Publish, receive and commit messages | [Topics and subscriber modes](../../tests/TopicInterop/README.md) |
+
+## Look up an API
+
+Choose the runtime your application targets. Each reference covers the shared API, both providers and the standalone POF library.
+
+- [.NET 10 API](net10.0.md)
+- [.NET 11 API](net11.0.md)
+
+## About this preview
+
+The API signatures and comments come from the DLLs and XML documentation in the preview packages. The guides and sample come from the same checkout. The checksums and source revision are in `checks.json`.
+
+These pages work offline. Links to source files and the separate [classic DocFX reference source](../../doc/api/index.md) open on GitHub and require a connection.
