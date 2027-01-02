@@ -17,11 +17,13 @@ def package(feed, name):
     return path
 
 
-def stage_dependencies(feed, project):
+def stage_dependencies(feed, project, *, exclude=()):
     assets = json.loads((project / "obj/project.assets.json").read_text(encoding="utf-8-sig"))
     for lib in assets["libraries"].values():
         if lib["type"] == "package":
             path = Path(lib["path"])
+            if path.parent.name in exclude:
+                continue
             file = f"{path.parent.name}.{path.name}.nupkg"
             if not (feed / file).exists():
                 archive = next(Path(folder) / path / file for folder in assets["packageFolders"]

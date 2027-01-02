@@ -35,6 +35,12 @@ def build_consumers(work, standalone, source=ROOT, baseline=None):
         subprocess.run(["dotnet", "pack", project, "-c", "Release", "--no-build",
                         "-m:1", "-o", feed, *options], cwd=source, check=True)
         stage_dependencies(feed, project)
+    restore_providers(work, standalone, source)
+
+
+def restore_providers(work, standalone, source=ROOT):
+    """Build applications from an already populated feed without repacking its products."""
+    feed = work / "feed"
     versions = {name: check_package(feed, name) for name in (POF, API, EXTEND, GRPC)}
     if len(set(versions.values())) != 1:
         raise RuntimeError(f"Client package versions disagree: {versions}")

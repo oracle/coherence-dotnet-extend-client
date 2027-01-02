@@ -24,6 +24,12 @@ if (new CoherenceSessionOptions().CacheName != "aspnet-session-storage")
 {
     throw new InvalidOperationException("Unexpected session store default.");
 }
+if (args is ["--handoff", var path, var id, var step])
+{
+    await SessionHandoff.RunAsync(path, id, int.Parse(step));
+    await File.WriteAllLinesAsync("identities.txt", identities);
+    return;
+}
 var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
 builder.Services.UseCoherenceSession(options => options.CacheConfig = "classic-cache.xml");
 using var host = builder.Build();
