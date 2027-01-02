@@ -344,3 +344,49 @@ jobs:
         } else {
           python3 tests/scripts/test-topics.py
         }
+
+  package-qualification:
+    name: Package qualification on ${{ matrix.os }}
+    needs: resolve-releases
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macOS-latest]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.x
+          11.x
+    - uses: actions/setup-java@v6
+      with:
+        distribution: 'oracle'
+        java-version: '21'
+    - name: Stage preview packages and symbols
+      shell: pwsh
+      run: |
+        foreach ($project in "Coherence.SessionStore", "Coherence.Client.Extend", "Coherence.Client.Grpc") {
+          dotnet build "src/$project" -c Release -m:1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+        foreach ($project in Get-ChildItem src/Coherence* -Directory) {
+          dotnet pack $project.FullName -c Release -m:1 --no-build -o artifacts/preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+    - name: Check prebuilt packages, signing controls, published upgrades, sessions and Java readback
+      shell: pwsh
+      env:
+        COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
+      run: |
+        $python = if ($IsWindows) { "python" } else { "python3" }
+        & $python tests/scripts/test-qualification.py --preview artifacts/preview --report artifacts/qualification.json
+    - name: Retain verification evidence only
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: package-qualification-${{ matrix.os }}
+        path: artifacts/qualification.json
+        if-no-files-found: error

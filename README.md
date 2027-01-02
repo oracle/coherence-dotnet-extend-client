@@ -381,6 +381,8 @@ The check compares both classic packages with the baseline using .NET SDK packag
 
 The [gRPC and Extend fixture](tests/GrpcFixture/README.md#packaged-applications) also restores single-provider and dual-provider applications from a temporary feed. It exercises the packages against the active YY.MM line and mainline on both runtimes.
 
+The [prebuilt package checks](tests/PackageInspector/README.md) exercise the published 14.1.2.2 upgrade and rollback on both runtimes. Upgrade the classic client together with its resolved runtime dependencies. Copying only `Coherence.dll` can leave incompatible versions of Microsoft.Extensions.Configuration in an existing application.
+
 The following commands run the [standalone POF consumer](tests/PofConsumer) from the repository root after a Release build. Use the same Java 21 and Maven setup as the integration fixture. No proxy needs to be running.
 
 ```sh

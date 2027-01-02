@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
-from nuget_feed import FRAMEWORKS, check_restore, package, stage_dependencies
+from classic_packages import restore_classic, run_classic
+from nuget_feed import FRAMEWORKS, package, stage_dependencies
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,28 +51,9 @@ def validate_candidate(baseline, candidate):
 
 
 def build_consumer(work, source, profile, packages):
-    # Only allow the freshly packed products and their restored dependencies.
-    # Baseline and candidate often have identical versions, so isolate caches too.
-    feed = work / "feed"
-    versions = {}
     for name in packages:
-        versions[name] = package(feed, name).stem[len(name) + 1:]
-        stage_dependencies(feed, project(source, name).parent)
-
-    app = work / profile
-    shutil.copytree(ROOT / "tests/ClassicConsumer", app, ignore=shutil.ignore_patterns("bin", "obj"))
-    run("dotnet", "build", app, "-c", "Release", "--source", feed, "-m:1",
-        f"-p:RestorePackagesPath={work / 'cache' / profile}",
-        f"-p:ClassicOnly={profile == 'Classic'}",
-        f"-p:CoherenceVersion={versions['Coherence']}",
-        f"-p:SessionStoreVersion={versions.get('Coherence.SessionStore', '')}")
-    check_restore(app, profile, set(packages))
-    return app / "bin/Release"
-
-
-def test(app, *args):
-    run("dotnet", "ClassicConsumer.dll", *args, cwd=app)
-    return (app / "identities.txt").read_text()
+        stage_dependencies(work / "feed", project(source, name).parent)
+    return restore_classic(work, profile, packages)
 
 
 def main():
@@ -94,8 +76,8 @@ def verify_consumer(root, baseline, candidate, profile, packages):
     # this fix with both freshly compiled and pre-upgrade application binaries.
     candidate_args = ["--resume"] if profile == "AspNet" else []
     for tfm in FRAMEWORKS:
-        expected = test(old / tfm)
-        current = test(new / tfm, *candidate_args)
+        expected = run_classic(old / tfm)
+        current = run_classic(new / tfm, *candidate_args)
         # Leave the old executable, deps file and configuration untouched.
         backup = root / "rollback" / profile / tfm
         backup.mkdir(parents=True)
@@ -103,10 +85,10 @@ def verify_consumer(root, baseline, candidate, profile, packages):
             library = old / tfm / f"{name}.dll"
             shutil.copyfile(library, backup / library.name)
             shutil.copyfile(new / tfm / library.name, library)
-        upgraded = test(old / tfm, *candidate_args)
+        upgraded = run_classic(old / tfm, *candidate_args)
         for library in backup.glob("*.dll"):
             shutil.copyfile(library, old / tfm / library.name)
-        rolled_back = test(old / tfm)
+        rolled_back = run_classic(old / tfm)
         if not expected == current == upgraded == rolled_back:
             raise RuntimeError(f"{profile} {tfm} identity mismatch\n{expected}\n{current}\n{upgraded}\n{rolled_back}")
         print(f"{profile} {tfm} fresh install, binary upgrade and rollback passed\n{expected}", flush=True)
