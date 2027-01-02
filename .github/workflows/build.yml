@@ -276,3 +276,34 @@ jobs:
         } else {
           python3 tests/scripts/test-grpc-cache.py --check-upgrades
         }
+
+  topic-interop:
+    name: Java Topics over Extend and gRPC on ${{ matrix.os }}
+    needs: resolve-releases
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macOS-latest]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.x
+          11.x
+    - uses: actions/setup-java@v6
+      with:
+        distribution: 'oracle'
+        java-version: '21'
+    - name: Test topic interoperability and unsupported services on .NET 10 and 11
+      env:
+        COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
+      shell: pwsh
+      run: |
+        if ($IsWindows) {
+          python tests/scripts/test-topics.py
+        } else {
+          python3 tests/scripts/test-topics.py
+        }
