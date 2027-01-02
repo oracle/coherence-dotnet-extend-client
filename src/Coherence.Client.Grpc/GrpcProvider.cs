@@ -164,6 +164,9 @@ internal sealed class GrpcSession(GrpcConnection initial, CacheCodec context,
     public async Task<ICacheTransport> OpenCacheAsync(string name, CancellationToken token) =>
         CreateCache(name, await AcquireAsync(name, token).ConfigureAwait(false));
 
+    // A temporary priming listener must not share the proxy for a full listener.
+    internal Task<GrpcConnection> OpenPrimingAsync(CancellationToken token) => connect(token);
+
     internal GrpcCache CreateCache(string name, Binding binding) => new(this, context, name, binding);
 
     public async ValueTask DisposeAsync()

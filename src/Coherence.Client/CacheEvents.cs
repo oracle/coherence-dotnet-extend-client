@@ -32,7 +32,7 @@ public sealed record CacheEvent<TKey, TValue>(CacheEventKind Kind, TKey Key,
     where TKey : notnull;
 
 /// <summary>Listener operations for a typed cache.</summary>
-public static class CacheEvents
+public static partial class CacheEvents
 {
     /// <summary>Wait for listener registration and return a bounded stream of full cache entry changes.</summary>
     /// <remarks>
@@ -61,12 +61,14 @@ public sealed class CacheSubscription<TKey, TValue> : IAsyncDisposable where TKe
 {
     private readonly CacheSubscriptions _owner;
     private readonly EventBuffer _buffer;
+    private readonly Func<object, bool>? _matchesKey;
     private readonly Lock _gate = new();
     private Task? _disposal;
     private int _reading;
 
-    internal CacheSubscription(CacheSubscriptions owner, EventBuffer buffer)
+    internal CacheSubscription(CacheSubscriptions owner, EventBuffer buffer, Func<object, bool>? matchesKey = null)
     {
+        _matchesKey = matchesKey;
         _owner = owner;
         _buffer = buffer;
     }
@@ -104,6 +106,10 @@ public sealed class CacheSubscription<TKey, TValue> : IAsyncDisposable where TKe
                 CacheEvent<TKey, TValue> change;
                 try
                 {
+                    if (_matchesKey != null && !_matchesKey(entry.Key))
+                    {
+                        continue;
+                    }
                     // User POF code runs on the consumer, never on a connection's reader.
                     change = entry.Decode<TKey, TValue>();
                 }
@@ -151,7 +157,7 @@ internal readonly record struct EncodedEvent(CacheEventKind Kind, object Key, ob
             Synthetic, Expired);
     }
 
-    private CacheValue<T> Value<T>(object? raw)
+    internal CacheValue<T> Value<T>(object? raw)
     {
         var value = Deserialize(raw);
         if (value is T typed)

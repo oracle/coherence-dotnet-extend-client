@@ -25,7 +25,7 @@ internal sealed partial class ExtendCache : ICacheEventTransport
     }
 
     // Never reacquire a channel to remove a listener from an older generation.
-    private sealed class Registration(Endpoint endpoint, CacheListener listener) :
+    private sealed partial class Registration(Endpoint endpoint, CacheListener listener) :
         RemoteNamedCache.IEventObserver, IAsyncDisposable
     {
         private readonly Func<object?, object?> _decode = endpoint.Cache.FromBinaryConverter.Convert;
@@ -56,7 +56,7 @@ internal sealed partial class ExtendCache : ICacheEventTransport
             {
                 listener.Stop(new IOException("The cache was truncated."));
             }
-            else if (entry.FilterIds?.Contains(listener.Id) == true || entry.FilterId == listener.Id)
+            else if (!entry.IsPriming && (entry.FilterIds?.Contains(listener.Id) == true || entry.FilterId == listener.Id))
             {
                 listener.Publish(new((CacheEventKind)entry.EventType, entry.Key,
                     entry.ValueOld, entry.ValueNew, entry.IsSynthetic, entry.IsExpired, _decode));
