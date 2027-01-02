@@ -285,6 +285,7 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
             {
                 throw new InvalidDataException("Expected one processor result per requested key.");
             }
+            var decoder = definition.Decoder;
             foreach (DictionaryEntry entry in entries)
             {
                 token.ThrowIfCancellationRequested();
@@ -292,7 +293,7 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
                 {
                     throw new InvalidDataException("Invalid processor result key.");
                 }
-                batch.Receive(key, endpoint.Cache.FromBinaryConverter.Convert(entry.Value));
+                batch.Receive(key, DecodeProcessor(endpoint, entry.Value, decoder, batch: true));
             }
             return batch.Complete();
         }
@@ -310,7 +311,7 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
     protected override IEntryProcessor CreateProcessor(ProcessorDefinition definition) => CacheProcessors.Create(definition);
 
     protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, IEntryProcessor processor, bool mutation,
-        Func<object?, TResult> read, CancellationToken token)
+        Func<object?, TResult> read, ProcessorDecoder? decoder, CancellationToken token)
     {
         var endpoint = await AcquireAsync(token).ConfigureAwait(false);
         var request = (InvokeRequest)endpoint.Channel.MessageFactory.CreateMessage(InvokeRequest.TYPE_ID);
@@ -319,12 +320,26 @@ internal sealed partial class ExtendCache(RemoteNamedCache initial, Func<RemoteN
         var result = await SendAsync(endpoint, request, mutation, token).ConfigureAwait(false);
         try
         {
-            return read(endpoint.Cache.FromBinaryConverter.Convert(result));
+            return read(DecodeProcessor(endpoint, result, decoder, batch: false));
         }
         catch (Exception error) when (mutation)
         {
             throw new UncertainMutationException(endpoint.Cache.CacheName, error);
         }
+    }
+
+    private static object? DecodeProcessor(Endpoint endpoint, object? result, ProcessorDecoder? decoder, bool batch)
+    {
+        if (decoder == null)
+        {
+            return endpoint.Cache.FromBinaryConverter.Convert(result);
+        }
+        return result switch
+        {
+            null when !batch => null,
+            Binary binary => decoder(binary.ToByteArray(), batch),
+            _ => throw new InvalidDataException("Expected a processor result in Coherence binary format.")
+        };
     }
 
     public async Task RemoveAsync(object key, CancellationToken token)

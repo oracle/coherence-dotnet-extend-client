@@ -30,6 +30,12 @@ if (args is ["tls", var certs])
     return;
 }
 
+FragmentFrames.Verify();
+if (args is ["fragment-frames"])
+{
+    return;
+}
+
 var endpoint = new UriBuilder(Uri.UriSchemeHttp, IPAddress.Loopback.ToString(), 18846).Uri;
 try
 {
@@ -188,6 +194,7 @@ try
             await Tangosol.Client.ProcessorChecks.VerifyAsync(extend, grpc);
             Console.WriteLine("Verified single-key POF processors across providers.");
             await Tangosol.Client.ProcessorChecks.VerifyBatchAsync(extend, grpc);
+            await FragmentProjection.VerifyAsync(extend, grpc);
             await CacheQueryInterop.VerifyAsync(extend, grpc);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");

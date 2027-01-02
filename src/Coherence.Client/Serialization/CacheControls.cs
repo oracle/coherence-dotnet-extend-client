@@ -23,7 +23,7 @@ internal sealed class CacheControls(CacheCodec codec)
         LessOrEqual = 75, Less = 76, Limit = 78,
         NotEqual = 81, Not = 82, Or = 83, Present = 84, Composite = 90, Conditional = 91,
         Put = 92, Remove = 94, Extract = 95, Increment = 96, Multiply = 97, Universal = 192,
-        Regex = 201
+        FragmentExtractor = 195, Regex = 201
     }
 
     internal static byte[] Always() => Write(Id.Always);
@@ -95,6 +95,8 @@ internal sealed class CacheControls(CacheCodec codec)
         var operation = definition switch
         {
             ExtractValue read => Write(Id.Extract, Extract(read.Projection)),
+            ExtractFragment fragment => Write(Id.Extract, Write(Id.FragmentExtractor,
+                Container(PofTags.Collection, [Extract(fragment.First), Extract(fragment.Second)]))),
             IncrementValue add => Numeric(Id.Increment, add.Delta, add.ReturnPrevious),
             MultiplyValue multiply => Numeric(Id.Multiply, multiply.Factor, multiply.ReturnPrevious),
             _ => throw new NotSupportedException("Unknown processor definition.")
@@ -122,11 +124,13 @@ internal sealed class CacheControls(CacheCodec codec)
         return model.Encode();
     }
 
-    private static byte[] Sequence(params byte[][] elements)
+    private static byte[] Sequence(params byte[][] elements) => Container(PofTags.Array, elements);
+
+    private static byte[] Container(int type, byte[][] elements)
     {
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer);
-        PackedInteger.Write(writer, PofTags.Array);
+        PackedInteger.Write(writer, type);
         PackedInteger.Write(writer, elements.Length);
         foreach (var value in elements)
         {
