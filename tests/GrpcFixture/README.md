@@ -10,7 +10,9 @@ The script uses the active YY.MM release and the snapshot at the end of the [CE 
 
 ## Packaged applications
 
-The fixture packs the Release outputs once, then builds four copies of the [consumer](../ProviderConsumer) outside the source tree. Each copy has an empty NuGet cache and restores only from the temporary feed. Both target frameworks use the same application code.
+CI adds `--check-upgrades` to the command above. This mode needs [the pre-#61 preview commit](https://github.com/oracle/coherence-dotnet-extend-client/commit/c16a06a8e6103dd84e0e00d2ff9aff4e8333da19) in the local Git history. It builds the pinned libraries and applications in a separate directory. NuGet checks the candidate API against the pinned packages. For each profile, the fixture runs the original application, replaces only its Coherence assemblies, runs it again, and rolls back to the original libraries for a final run. The standalone gRPC client must return the same parcel bytes throughout, and Java checks the result. All packages stay in temporary local feeds.
+
+The fixture packs the candidate Release outputs once, then builds four copies of the [consumer](../ProviderConsumer) outside the source tree. Each copy has an empty NuGet cache and restores only from the temporary feed. Both target frameworks use the same application code.
 
 | Direct references | Checks |
 | --- | --- |
