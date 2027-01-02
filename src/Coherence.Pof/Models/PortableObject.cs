@@ -101,7 +101,7 @@ public interface IPofReader
     /// <summary>Read a string, or null for a missing or null property.</summary>
     string? ReadString(int index);
 
-    /// <summary>Read a scalar, object array, list or registered model, or null for a missing or null property.</summary>
+    /// <summary>Read a scalar, object array, list, map or registered model, or null for a missing or null property.</summary>
     object? ReadObject(int index);
 }
 
@@ -138,6 +138,6 @@ public interface IPofWriter
     /// <summary>Write a string. Sparse properties may omit a null string.</summary>
     void WriteString(int index, string? value);
 
-    /// <summary>Write a scalar, object array, list or registered model with its type, including an explicit null.</summary>
+    /// <summary>Write a scalar, object array, list, map or registered model with its type, including an explicit null.</summary>
     void WriteObject(int index, object? value);
 }

@@ -56,7 +56,25 @@ object?[] input = [null, 1L, new List<object?> { "text", new object?[] { null } 
 var copy = context.Deserialize<object?[]>(context.Serialize(input))!;
 ```
 
-A one-element array containing null is distinct from an empty array, an empty collection and a null value. `WithMaxSequenceLength` limits each materialized array or list to the specified number of elements. The default is 1,048,576. The limit applies on both reads and writes. For typed arrays, uniform collections, maps and other collection implementations, use the classic codec.
+A one-element array containing null is distinct from an empty array, an empty collection and a null value. For typed arrays, uniform collections and other collection implementations, use the classic codec.
+
+## Read and edit a map
+
+Use `PofMap` for Java's non-uniform `T_MAP`. It preserves entry order when reading and writing. Values can contain nested maps, lists, object arrays, scalars and registered models. The map works at the top level and through `ReadObject` and `WriteObject`.
+
+```csharp
+var context = PofContext.CreateBuilder().WithMaxSequenceLength(4096).Build();
+var map = new PofMap { { null, "default" }, { "note", null }, { 1L, new PofMap() } };
+var copy = context.Deserialize<PofMap>(context.Serialize(map))!;
+if (copy.TryGetValue("note", out var note) && note is null)
+{
+    copy["note"] = "updated";
+}
+```
+
+Keys may be null or any scalar supported by `PofScalar`. Java's boxed numeric types remain distinct, so `1` and `1L` can both be present. Positive and negative floating-point zero are separate keys. NaNs of the same width compare equal. The indexer replaces an existing value in place. `Add` rejects duplicate keys, and the reader rejects duplicate wire keys. Use the classic codec for uniform maps, object keys and other dictionary implementations.
+
+`WithMaxSequenceLength` limits each materialized array or list by element count and each map by entry count. The default is 1,048,576. The limit applies to reads and writes, including nested containers.
 
 ## Preserve shared objects and cycles
 
@@ -98,7 +116,7 @@ On Java's `SimplePofContext`, use `setReferenceEnabled(true)` to produce these g
 
 The reader also accepts ordinary by-value payloads. In a tracked graph every new model has a consecutive identity starting at one, and references must point to an existing identity. The default limit is 65,536 distinct models per tracked value, including the root. Repeated references do not count against this limit. Scalars remain by value.
 
-Use a separate context for evolvable or generated `@PortableType` models. The builder rejects a combination of reference tracking and `IEvolvablePortableObject` at build time. An unread field could contain an identity used elsewhere in the graph. Tracked models must have version zero and read every field. Object arrays and lists share the surrounding model identity table, so a model can point back to itself through a container. Containers serialize by value. Repeated containers decode separately, and cycles that require a container identity are rejected.
+Use a separate context for evolvable or generated `@PortableType` models. The builder rejects a combination of reference tracking and `IEvolvablePortableObject` at build time. An unread field could contain an identity used elsewhere in the graph. Tracked models must have version zero and read every field. Object arrays, lists and maps share the surrounding model identity table, so a model can point back to itself through a container. Containers serialize by value. Repeated containers decode separately, and cycles that require a container identity are rejected.
 
 ## Scalars and cache envelopes
 
@@ -119,4 +137,4 @@ Strings default to standard UTF-8. When matching keys written by a Java peer usi
 
 ## Current limits
 
-Model properties can be scalars, object arrays, lists or registered objects. An evolvable model can also preserve unread wire data such as uniform arrays, maps and dates without materializing them. The codec limits nesting to 64 levels and rejects unknown wire tags. The gRPC provider uses this codec by default. Pass a built context through `GrpcOptions.PofContext`. For classic Extend or explicitly configured gRPC XML models, use the generator’s default classic mode.
+Model properties can be scalars, object arrays, lists, maps or registered objects. An evolvable model can preserve unread wire data such as uniform arrays, uniform maps, maps with unknown model keys and dates without materializing them. The codec limits nesting to 64 levels and rejects unknown wire tags. The gRPC provider uses this codec by default. Pass a built context through `GrpcOptions.PofContext`. For classic Extend or explicitly configured gRPC XML models, use the generator’s default classic mode.

@@ -28,8 +28,8 @@ public sealed class PofContextBuilder
         return this;
     }
 
-    /// <summary>Limit each materialized object array or collection on reads and writes.</summary>
-    /// <param name="maxElements">A non-negative count. The default is 1,048,576 elements per sequence.</param>
+    /// <summary>Limit each materialized object array, collection or map on reads and writes.</summary>
+    /// <param name="maxElements">The maximum element count, or entry count for maps. The default is 1,048,576.</param>
     public PofContextBuilder WithMaxSequenceLength(int maxElements)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxElements);
