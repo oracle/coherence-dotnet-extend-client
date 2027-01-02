@@ -56,12 +56,18 @@ internal interface ISubscriberTransport : IAsyncDisposable, ISubscriberConnectio
     bool SupportsSeek => false;
     Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token) =>
         throw new NotSupportedException();
+    bool SupportsTimestampSeek => false;
+    Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken token) =>
+        throw new NotSupportedException();
     Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token);
     Task<TopicCommitResult> CommitAsync(TopicDelivery delivery, CancellationToken token);
 }
 
 // Capture the assignment when a reply arrives, before the next ownership event.
-internal sealed record TopicDelivery(int Channel, TopicPosition Position, object? Value, TopicAssignment? Receipt = null);
+internal sealed record TopicDelivery(int Channel, TopicPosition Position, object? Value, TopicAssignment? Receipt = null)
+{
+    internal DateTimeOffset? Timestamp { get; init; }
+}
 
 // The first allocation may arrive after a receive. Keep identities for retained
 // channels, never for channels that have left and rejoined the assignment.

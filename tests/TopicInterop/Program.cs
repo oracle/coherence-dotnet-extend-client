@@ -50,6 +50,7 @@ await using (var session = await builder.ConnectAsync(token))
         await CheckModesAsync(session, token);
         await CheckFullAsync(session, token);
         await CheckAnonymousFullAsync(session, token);
+        await CheckTimestampSeekAsync(session, args[2], token);
         await CheckCapacityAsync(session, token);
         await CheckLifecycleAsync(session, token);
         await CheckRecoveryAsync(session, args[0] == "grpc", args[2], token);
@@ -199,8 +200,66 @@ static async Task CheckAnonymousFullAsync(ICoherenceSession session, Cancellatio
     Check((await NextAsync(reader, token)).Value == 51, "Head seek skipped the first retained value");
     var replay = await NextAsync(reader, token);
     Check(replay.Value == 52 && replay.Position == last.Position, "Anonymous replay changed position");
-    await CommitAsync(replay, token);
+    Check(!await reader.CanSeekByTimestampAsync(0, token) && await reader.CanSeekByTimestampAsync(1, token),
+        "Timestamp seek ignored selected channels");
+    var timestamp = replay.Timestamp ?? throw new InvalidDataException("Missing anonymous publication time");
+    await Reject<InvalidOperationException>(() => reader.SeekAsync(0, timestamp, token));
+    Check(await reader.SeekAsync(1, timestamp, token) == replay.Position, "Anonymous tail mismatch");
+    Check((await replay.CommitAsync(token)).Status == TopicCommitStatus.Rejected, "Stale timestamp receipt");
+    await writer.PublishAsync(53L, 1, token);
+    var appended = await NextAsync(reader, token);
+    Check(appended.Value == 53, "Anonymous seek skipped the next arrival");
+    await CommitAsync(appended, token);
     Console.WriteLine("Verified full anonymous selection, head seek and stale receipt rejection.");
+}
+
+static async Task CheckTimestampSeekAsync(ICoherenceSession session, string work, CancellationToken token)
+{
+    var times = (await File.ReadAllLinesAsync(Path.Combine(work, "timestamps"), token))
+        .Select(line => DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(line))).ToArray();
+    await using var topic = await session.GetTopicAsync<long>("seek483", token);
+    await using var reader = await topic.CreateSubscriberAsync(
+        new TopicSubscriberOptions { Group = "clock", Mode = TopicSubscriberMode.Full }, token);
+    Check(await reader.CanSeekByTimestampAsync(1, token), "Timestamp seek unavailable");
+    Check((await reader.ReceiveFromChannelAsync(0, 1, token)).Count == 0, "Empty channel had a delivery");
+    Check(await reader.SeekAsync(0, times[0], token) == null, "Empty channel reported a position");
+
+    var rows = new List<TopicElement<long>>();
+    foreach (var time in times)
+    {
+        var row = await NextAsync(reader, token);
+        var peek = await reader.PeekAsync(1, row.Position, token);
+        Check(row.Channel == 1 && row.Value == rows.Count + 1 && row.Timestamp == time && peek?.Timestamp == time,
+            "Peek or delivery disagreed with the Java publication timestamp");
+        rows.Add(row);
+    }
+    Check((await reader.ReceiveAsync(1, token)).Count == 0, "Timestamp channel failed to drain");
+
+    async Task Expect(DateTimeOffset time, int index)
+    {
+        var position = await reader.SeekAsync(1, time, token);
+        Check(position != null && (index == 0 || position == rows[index - 1].Position), "Wrong timestamp seek position");
+        var row = await NextAsync(reader, token);
+        Check(row.Position == rows[index].Position && row.Value == rows[index].Value,
+            "Did not receive the first publication strictly after the timestamp");
+    }
+
+    await Expect(DateTimeOffset.UnixEpoch.AddTicks(-1), 0);
+    await Expect(times[0].AddTicks(-1), 0);
+    Check((await rows[2].CommitAsync(token)).Status == TopicCommitStatus.Rejected, "Timestamp seek revived a receipt");
+    await Expect(times[1].AddTicks(-1), 1);
+    await Expect(times[1].ToOffset(TimeSpan.FromHours(5.5)), 2);
+    foreach (var time in new[] { times[2], times[2].AddDays(1) })
+    {
+        Check(await reader.SeekAsync(1, time, token) == rows[2].Position, "Failed to seek to the observed tail");
+        Check((await reader.ReceiveAsync(1, token)).Count == 0, "Replayed a message at the tail");
+    }
+    await using var writer = await topic.CreatePublisherAsync(token);
+    await writer.PublishAsync(4L, 1, token);
+    var next = await NextAsync(reader, token);
+    Check(next.Value == 4 && next.Channel == 1, "Timestamp seek skipped a later publication");
+    await CommitAsync(next, token);
+    Console.WriteLine("Verified Java timestamps, strict seek, empty and tail boundaries, stale receipts and append.");
 }
 
 static async Task CheckModesAsync(ICoherenceSession session, CancellationToken token)
@@ -247,6 +306,9 @@ static async Task CheckModesAsync(ICoherenceSession session, CancellationToken t
         Check(await row.IsCommittedAsync(token), "Missed committed position");
         Check((await reader.ReceiveAsync(2, token)).Count == 0, "Delivery on unselected channel");
     }
+    Check(first.Timestamp.HasValue && !await all.CanSeekByTimestampAsync(first.Channel, token),
+        "Simple subscriber omitted publication time or advertised timestamp seek");
+    await Reject<NotSupportedException>(() => all.SeekAsync(first.Channel, DateTimeOffset.UnixEpoch, token));
     Check(!await all.CanSeekAsync(first.Channel, token), "Simple mode advertised seek");
     await Reject<NotSupportedException>(() => all.SeekAsync(first.Channel, first.Position, token));
     await Reject<NotSupportedException>(() => all.ReceiveFromChannelAsync(first.Channel, 1, token));

@@ -87,6 +87,22 @@ if (progress.TryGetValue(0, out var committed) && await full.CanSeekAsync(0))
 * `CanSeekAsync` checks the active full reader and current ownership. A named subscriber has to initialize and confirm a durable subscription. An anonymous reader initializes without a durable ID. A change of assignment can still prevent a subsequent operation. A replacement reader checks its own binding.
 * `SeekAsync` returns the server's actual position. Delivery resumes **after** that position. Rewinding can move durable group progress backwards and cannot restore data the server has discarded. Coordinate with other group members. Existing receipts on the affected channel lose their commit rights. After a seek the client checks server progress. Some releases can acknowledge a rewind but skip a previously committed value. If progress remains ahead of the acknowledged position or verification fails, the reader raises `UncertainTopicOperationException` and stops further reads and commits. Reopen the reader and reconcile group progress explicitly. The client never resends a seek.
 
+### Seek by publication time
+
+Deliveries and peeks expose the server publication time as a UTC `DateTimeOffset?` when available. Use a full subscriber and check the channel before seeking. For example, to resume after a known instant on channel 0, use the following code.
+
+```csharp
+if (await full.CanSeekByTimestampAsync(0))
+{
+    var cursor = await full.SeekAsync(0, publishedAt);
+    // A null cursor means the channel was empty and the reader did not move.
+}
+```
+
+Here `publishedAt` is a `DateTimeOffset`. A timestamp seek selects the first retained message **strictly later** than that instant. Publications can share the same millisecond. Use position seek to resume after a particular message.
+
+The client first reads the tail and peeks at its timestamp. At or beyond that time it seeks once to the observed position, leaving later appends eligible even if their timestamps precede the requested time. On an empty channel it sends no seek. If the observed tail cannot be verified, the operation fails before sending a seek. Retention and ownership can still change during the operation. The same receipt and uncertain outcome rules apply as for position seek.
+
 ## Lifetime and recovery
 
 * The shared handle belongs to a session and name. Its type cannot change while it is active. Disposing it closes its local children and preserves the remote topic and durable groups.
@@ -115,3 +131,5 @@ The positive profiles use POF, simple and full readers, named and anonymous subs
 Separate wire probes on Extend and gRPC found a server-dependent difference with simple readers. Publish several values on one channel, consume at least two, commit the first and seek back to its position. CE 26.10 acknowledged the seek, but subsequent reads stalled with messages outstanding. A 27.01 development snapshot delivered the second value again without another publication. Both negotiated version 1.
 
 Full readers poll each channel directly. The shared suite verifies replay after partial reads and after draining a channel, with no intervening publication. It also verifies that a tail seek waits for new data, a stale receipt cannot commit, a different channel retains its receipt, and Java sees the final durable progress. Simple readers report no seek support on every line.
+
+On CE 15.1.1, 26.1.0 and 26.10, direct timestamp requests failed when the server found no later element. A 27.01 development snapshot handled that boundary. The shared suite uses a separate Java group to capture publication times, checks the exact instant and one tick earlier, verifies the page-zero boundary, and confirms that seeking into the future leaves the next append readable. Java verifies the final group progress after the client closes.

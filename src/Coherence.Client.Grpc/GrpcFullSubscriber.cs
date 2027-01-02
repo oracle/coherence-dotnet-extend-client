@@ -24,6 +24,8 @@ internal sealed partial class GrpcTopic
         public bool SupportsSeek => full && binding.IsOpen && !binding.TopicRetired &&
             stream.IsOpen && !stream.TopicRetired;
 
+        public bool SupportsTimestampSeek => SupportsSeek;
+
         internal async Task InitializeAsync(CancellationToken token)
         {
             var init = await stream.TopicRequestAsync(Request.InitializeSubscription,
@@ -110,10 +112,11 @@ internal sealed partial class GrpcTopic
                 {
                     throw new InvalidDataException("Unexpected subscriber position channel.");
                 }
-                if (ReadPosition(wire, boundary: type == Request.GetSubscriberHeads) is { } position)
-                {
-                    positions.Add(channel, position);
-                }
+                // An empty poll can create a page without publishing an element.
+                // Its offset -1 is a valid head boundary, but there is no tail.
+                var position = ReadPosition(wire, boundary: type is Request.GetSubscriberHeads or Request.GetTails);
+                if (position == null || type == Request.GetTails && position.Offset == -1) continue;
+                positions.Add(channel, position);
             }
             return positions;
         }
@@ -135,7 +138,10 @@ internal sealed partial class GrpcTopic
             {
                 throw new InvalidDataException("Invalid peek response.");
             }
-            return new TopicDelivery(channel, position, codec.Deserialize(PofBinary.Unwrap(item.Value.Span, out _)));
+            return new TopicDelivery(channel, position, codec.Deserialize(PofBinary.Unwrap(item.Value.Span, out _)))
+            {
+                Timestamp = PublishedAt(item)
+            };
         }
 
         public async Task<IReadOnlyList<TopicDelivery>> ReceiveFromChannelAsync(int channel, int limit, CancellationToken token)
@@ -179,28 +185,58 @@ internal sealed partial class GrpcTopic
 
         public async Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token)
         {
-            var owner = CheckedOwner(channel);
-            var call = new GrpcConnection.TopicCall(channel, owner);
             var seek = new Wire.SeekRequest { ByPosition = new Wire.MapOfChannelAndPosition() };
             seek.ByPosition.Positions.Add(channel, Address(channel, position).Position);
+            return (await SeekAsync(channel, seek, token).ConfigureAwait(false))!;
+        }
+
+        public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken token)
+        {
+            var seek = new Wire.SeekRequest { ByTimestamp = new Wire.MapOfChannelAndTimestamp() };
+            seek.ByTimestamp.Timestamps.Add(channel, Timestamp.FromDateTimeOffset(timestamp));
+            return SeekAsync(channel, seek, token);
+        }
+
+        private async Task<TopicPosition?> SeekAsync(int channel, Wire.SeekRequest seek, CancellationToken token)
+        {
+            var owner = CheckedOwner(channel);
+            var call = new GrpcConnection.TopicCall(channel, owner);
             try
             {
                 return await stream.TopicRequestAsync(Request.SeekSubscriber, seek, message =>
                 {
                     var response = message.Unpack<Wire.SeekResponse>();
-                    if (owner != call.AtReply?.Owner(channel) || response.Positions.Count != 1 ||
-                        !response.Positions.TryGetValue(channel, out var result))
+                    if (owner != call.AtReply?.Owner(channel))
                     {
-                        throw new InvalidDataException("Seek did not confirm the current channel assignment.");
+                        throw new InvalidDataException("Channel ownership changed during seek.");
                     }
-                    ReadPosition(result.Head, boundary: true);
-                    return ReadPosition(result.SeekedTo, boundary: true)
-                        ?? throw new InvalidDataException("Missing seek position.");
+                    // A timestamp search on an empty channel can return no
+                    // position. Position seeks must always confirm the channel.
+                    if (seek.ByTimestamp != null && response.Positions.Count == 0) return null;
+                    if (response.Positions.Count != 1 || !response.Positions.TryGetValue(channel, out var result))
+                    {
+                        throw new InvalidDataException("Seek did not confirm the requested channel.");
+                    }
+                    var head = ReadPosition(result.Head, boundary: true);
+                    var actual = ReadPosition(result.SeekedTo, boundary: true);
+                    // Java seeks to the predecessor of the first later element.
+                    // Before page zero this has the same bits as NULL_POSITION.
+                    if (actual == null && seek.ByTimestamp != null && head is { Page: 0, Offset: 0 })
+                    {
+                        return new TopicPosition(-1, int.MaxValue);
+                    }
+                    return actual ?? throw new InvalidDataException("Missing seek position.");
                 }, token, "seek", call).ConfigureAwait(false);
             }
             catch (GrpcConnection.TopicOwnershipLostException)
             {
                 throw new InvalidOperationException("Channel ownership changed before seek.");
+            }
+            catch (InvalidOperationException error) when (call.Dispatched)
+            {
+                // gRPC flattens a partial seek failure into a service error.
+                // A failed reply cannot prove the group cursor stayed put.
+                throw new UncertainTopicOperationException("seek", error);
             }
         }
     }

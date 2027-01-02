@@ -45,6 +45,14 @@ internal static class ExtendTopicChecks
         byte[] bytes = [18, 0x41, 3, 21, 0x42, 42, 4, 1, 7, 3, 9];
         var row = TopicWire.Decode(new Binary(bytes), new SimplePofContext(), initial);
         Check(row.Value is 42L && row.Channel == 1 && row.Receipt == initial, "PageElement value or receipt changed");
+        Check(row.Timestamp == DateTimeOffset.FromUnixTimeMilliseconds(9), "Missing PageElement timestamp");
+        using (var stream = new MemoryStream())
+        using (var output = new DataWriter(stream))
+        {
+            output.WritePackedInt64(DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() + 1);
+            var invalid = new Binary([.. bytes[..6], (byte)(3 + stream.Length), 1, 7, 3, .. stream.ToArray()]);
+            Throws<InvalidDataException>(() => TopicWire.Decode(invalid, new SimplePofContext(), initial));
+        }
         foreach (int index in new[] { 0, 1, 2, 6, 7, 8, 9, 10 })
         {
             var malformed = (byte[])bytes.Clone();
@@ -331,7 +339,8 @@ internal static class ExtendTopicChecks
         var boundary = new TopicPosition(7, -1);
         object[] heads = [boundary, boundary];
         var simple = new ExtendTopic.Subscriber(h.Topic, h.Receiver);
-        Check(!simple.SupportsSeek, "Protocol v1 alone cannot grant seek");
+        Check(!simple.SupportsSeek && !simple.SupportsTimestampSeek, "Protocol v1 alone cannot grant seek");
+        Throws<NotSupportedException>(() => Wait(simple.SeekAsync(1, DateTimeOffset.UnixEpoch, default)));
         Throws<NotSupportedException>(() => Wait(simple.SeekAsync(1, position, default)));
         Throws<NotSupportedException>(() => Wait(simple.ReceiveFromChannelAsync(1, 1, default)));
 
@@ -339,7 +348,7 @@ internal static class ExtendTopicChecks
         h.Expect(h.Topic, 10, new object[] { 23L, 42L, heads }, () =>
             h.Expect(h.Topic, 11, true, fields: r => Check(r.ReadInt64(11) == 23L, "Wrong subscription ID")));
         Wait(sub.InitializeAsync(false, default));
-        Check(sub.SupportsSeek, "Initialized full subscriber cannot seek");
+        Check(sub.SupportsSeek && sub.SupportsTimestampSeek, "Initialized full subscriber cannot seek");
         h.Expect(h.Topic, 13, new[] { 1 });
         Wait(sub.GetOwnedChannelsAsync(default));
 
@@ -355,6 +364,8 @@ internal static class ExtendTopicChecks
                 Check(r.ReadInt32Array(10).SequenceEqual([1]), "Requested a head on an empty channel")));
         Check(sub.GetHeadsAsync([0, 1], default).GetAwaiter().GetResult()[1] == boundary, "Missing head boundary");
         h.Expect(h.Topic, 22, new Hashtable { [1] = boundary });
+        Check(sub.GetTailsAsync(default).GetAwaiter().GetResult().Count == 0, "Empty page was returned as a tail");
+        h.Expect(h.Topic, 22, new Hashtable { [1] = new TopicPosition(7, -2) });
         Throws<InvalidDataException>(() => Wait(sub.GetTailsAsync(default)));
         h.Expect(h.Topic, 20, null);
         Throws<InvalidDataException>(() => Wait(sub.GetLastCommittedAsync(default)));
@@ -377,10 +388,27 @@ internal static class ExtendTopicChecks
             Check(boundary.Equals(r.ReadDictionary(11, null)[1]), "Wrong seek target"));
         Check(sub.SeekAsync(1, boundary, default).GetAwaiter().GetResult() == boundary, "Head seek changed");
 
+        var instant = DateTimeOffset.UnixEpoch.AddTicks(-1).ToOffset(TimeSpan.FromMinutes(330));
+        h.Expect(h.Topic, 23, new Hashtable { [1] = new TopicWire.SeekResult(position, boundary) }, fields: r =>
+        {
+            Check(r.ReadDictionary(11, null) == null, "Position field was included in a timestamp seek");
+            Check(r.ReadDictionary(12, null)[1] is TopicWire.Instant(-1, 999999900),
+                "Java Instant must preserve UTC seconds and subsecond precision");
+        });
+        Check(sub.SeekAsync(1, instant, default).GetAwaiter().GetResult() == boundary, "Wrong timestamp seek result");
+        var predecessor = new TopicPosition(-1, int.MaxValue);
+        h.Expect(h.Topic, 23, new Hashtable { [1] = new TopicWire.SeekResult(new TopicPosition(0, 0), predecessor) });
+        Check(sub.SeekAsync(1, instant, default).GetAwaiter().GetResult() == predecessor,
+            "Page-zero timestamp seek lost its explicit predecessor");
+        h.Expect(h.Topic, 23, new Hashtable());
+        Check(sub.SeekAsync(1, DateTimeOffset.UnixEpoch, default).GetAwaiter().GetResult() == null,
+            "Empty channel invented a position");
+
         int posts = h.Peer.Posts;
         Event(h.Receiver, [10, 0x41, 8, 0x40]);
         h.Receiver.Assign([1]);
         Throws<InvalidOperationException>(() => Wait(sub.SeekAsync(1, position, default)));
+        Throws<InvalidOperationException>(() => Wait(sub.SeekAsync(1, instant, default)));
         Throws<InvalidOperationException>(() => Wait(sub.ReceiveFromChannelAsync(1, 1, default)));
         Check(h.Peer.Posts == posts, "A replacement owner reused the previous allocation");
 
@@ -395,9 +423,10 @@ internal static class ExtendTopicChecks
     {
         var position = new TopicPosition(7, 3);
         var result = new TopicWire.SeekResult(new TopicPosition(7, 4), position);
-        foreach (bool seek in new[] { false, true })
-        foreach (string fault in new[] { "canceled", "lost", "missing", "malformed" })
+        foreach (string operation in new[] { "receive", "position", "timestamp" })
+        foreach (string fault in new[] { "canceled", "lost", "missing", "malformed", "partial", "invalid predecessor" })
         {
+            if (operation == "receive" && fault is "partial" or "invalid predecessor") continue;
             var h = new Harness([1]);
             var sub = new ExtendTopic.Subscriber(h.Topic, h.Receiver, TopicSubscriberMode.Full);
             h.Expect(h.Topic, 10, new object[] { 0L, 0L, new object[] { position, position } });
@@ -405,9 +434,13 @@ internal static class ExtendTopicChecks
             h.Expect(h.Topic, 13, Array.Empty<int>());
             Wait(sub.GetOwnedChannelsAsync(default));
             using var cancellation = new CancellationTokenSource();
-            Task Dispatch(CancellationToken token) => seek
-                ? sub.SeekAsync(1, position, token)
-                : sub.ReceiveFromChannelAsync(1, 2, token);
+            bool seek = operation != "receive";
+            Task Dispatch(CancellationToken token) => operation switch
+            {
+                "timestamp" => sub.SeekAsync(1, DateTimeOffset.UnixEpoch, token),
+                "position" => sub.SeekAsync(1, position, token),
+                _ => sub.ReceiveFromChannelAsync(1, 2, token)
+            };
             Throws<OperationCanceledException>(() => Wait(Dispatch(new CancellationToken(true))));
             Check(h.Peer.Posts == 2 && sub.SupportsSeek, "Anonymous initialization or pre-cancel moved the cursor");
 
@@ -415,11 +448,23 @@ internal static class ExtendTopicChecks
             {
                 h.Peer.OnPost = _ => cancellation.Cancel();
             }
+            else if (fault == "partial")
+            {
+                h.Peer.OnPost = request => h.Topic.Receive(new TopicReply
+                {
+                    Channel = h.Topic, RequestId = request.Id, IsFailure = true,
+                    Result = new Tangosol.Net.RequestIncompleteException("Partial seek failure")
+                });
+            }
             else
             {
                 object? response = fault switch
                 {
                     "missing" => null,
+                    "invalid predecessor" => new Hashtable
+                    {
+                        [1] = new TopicWire.SeekResult(position, new TopicPosition(-1, int.MaxValue))
+                    },
                     "malformed" when seek => new Hashtable { [0] = result },
                     "malformed" => new TopicWire.Received([], "UnknownSubscriber"),
                     _ when seek => new Hashtable { [1] = result },

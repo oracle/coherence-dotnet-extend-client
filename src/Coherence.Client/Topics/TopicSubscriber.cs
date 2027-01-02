@@ -98,43 +98,78 @@ internal sealed partial class NamedTopic<T>
                 {
                     throw new InvalidDataException("The server returned a different topic position.");
                 }
-                return new TopicPeekResult<T>(ReadValue(row), channel, position);
+                return new TopicPeekResult<T>(ReadValue(row), channel, position) { Timestamp = row.Timestamp };
             }, cancellationToken);
         }
 
-        public Task<bool> CanSeekAsync(int channel, CancellationToken cancellationToken = default)
+        public Task<bool> CanSeekAsync(int channel, CancellationToken cancellationToken = default) =>
+            CanSeekAsync(channel, false, cancellationToken);
+
+        public Task<bool> CanSeekByTimestampAsync(int channel, CancellationToken cancellationToken = default) =>
+            CanSeekAsync(channel, true, cancellationToken);
+
+        private bool SupportsSeek(bool byTime) =>
+            mode == TopicSubscriberMode.Full && transport.SupportsSeek && (!byTime || transport.SupportsTimestampSeek);
+
+        private Task<bool> CanSeekAsync(int channel, bool byTime, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(channel);
-            return RunAsync(async ct => !_invalidCursor && mode == TopicSubscriberMode.Full &&
-                transport.SupportsSeek && Allows(channel) &&
-                (await OwnedAsync(ct).ConfigureAwait(false)).Contains(channel), cancellationToken);
+            return RunAsync(async ct => !_invalidCursor && SupportsSeek(byTime) && Allows(channel) &&
+                (await OwnedAsync(ct).ConfigureAwait(false)).Contains(channel), token);
         }
 
         public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(position);
-            return RunAsync(async ct =>
+            return RunAsync(async ct => (await SeekAsync(channel, position, null, ct).ConfigureAwait(false))!, cancellationToken);
+        }
+
+        public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
+            RunAsync(ct => SeekAsync(channel, null, timestamp, ct), cancellationToken);
+
+        private async Task<TopicPosition?> SeekAsync(int channel, TopicPosition? position, DateTimeOffset? timestamp,
+            CancellationToken token)
+        {
+            CheckCursor();
+            if (!SupportsSeek(timestamp.HasValue))
             {
-                CheckCursor();
-                if (mode != TopicSubscriberMode.Full || !transport.SupportsSeek)
+                throw new NotSupportedException("Seek requires a verified full subscriber binding.");
+            }
+            await CheckOwnerAsync(channel, token).ConfigureAwait(false);
+            if (timestamp.HasValue)
+            {
+                // Older proxies try to seek to a null position when nothing is strictly later.
+                // Resolve that case before dispatch. A racing append must remain readable.
+                var tails = await transport.GetTailsAsync(token).ConfigureAwait(false);
+                if (!tails.TryGetValue(channel, out var tail)) return null;
+                var row = await transport.PeekAsync(channel, tail, token).ConfigureAwait(false);
+                if (row?.Timestamp is not { } published || row.Channel != channel || row.Position != tail)
                 {
-                    throw new NotSupportedException("Seek requires a verified full subscriber binding.");
+                    throw new InvalidDataException("Could not verify the publication time at the channel tail.");
                 }
-                await CheckOwnerAsync(channel, ct).ConfigureAwait(false);
-                try
+                if (timestamp.Value >= published) position = tail;
+            }
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var result = position != null
+                    ? await transport.SeekAsync(channel, position, token).ConfigureAwait(false)
+                    : await transport.SeekAsync(channel, timestamp!.Value, token).ConfigureAwait(false);
+                if (result == null || timestamp.HasValue && position != null && result != position)
                 {
-                    var result = await transport.SeekAsync(channel, position, ct).ConfigureAwait(false);
-                    await VerifySeekAsync(channel, result, ct).ConfigureAwait(false);
-                    _seeks[channel] = _seeks.GetValueOrDefault(channel) + 1;
-                    return result;
+                    throw new UncertainTopicOperationException("seek",
+                        new InvalidDataException("The server did not confirm the requested seek."));
                 }
-                catch (UncertainTopicOperationException)
-                {
-                    // A later commit must not cross a cursor change we cannot confirm.
-                    _invalidCursor = true;
-                    throw;
-                }
-            }, cancellationToken);
+                await VerifySeekAsync(channel, result, token).ConfigureAwait(false);
+                _seeks[channel] = _seeks.GetValueOrDefault(channel) + 1;
+                return result;
+            }
+            catch (UncertainTopicOperationException)
+            {
+                // A later commit must not cross a cursor change we cannot confirm.
+                _invalidCursor = true;
+                throw;
+            }
         }
 
         private async Task VerifySeekAsync(int channel, TopicPosition actual, CancellationToken token)
@@ -211,7 +246,7 @@ internal sealed partial class NamedTopic<T>
                     long seek = _seeks.GetValueOrDefault(row.Channel);
                     result[i] = new TopicElement<T>(ReadValue(row), row.Channel, row.Position,
                         t => CommitAsync(row, seek, t),
-                        t => RunAsync(inner => transport.IsCommittedAsync(row, inner), t));
+                        t => RunAsync(inner => transport.IsCommittedAsync(row, inner), t)) { Timestamp = row.Timestamp };
                 }
                 return result;
             }, token);

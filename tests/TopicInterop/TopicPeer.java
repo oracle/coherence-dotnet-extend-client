@@ -35,6 +35,9 @@ public final class TopicPeer {
                     }
                 }
             }
+            // With the default 257 partitions, this name starts at page zero.
+            NamedTopic<Long> timed = factory.ensureTopic("seek483");
+            seedTimed(timed, work);
             Files.createFile(work.resolve("ready"));
 
             // Read and commit while the .NET clients are still connected. A forced
@@ -66,10 +69,38 @@ public final class TopicPeer {
             if (!full.getSubscriberGroups().contains("control") || full.getRemainingMessages("control") != 0) {
                 throw new AssertionError("Full subscriber failed to commit its final deliveries");
             }
+            if (!timed.getSubscriberGroups().contains("clock") || timed.getRemainingMessages("clock") != 0) {
+                throw new AssertionError("Timestamp reader failed to advance the durable group");
+            }
             System.out.println("Java verified ordered values and group commits after client close.");
         } finally {
             server.shutdownServer();
         }
+    }
+
+    // Capture actual server timestamps with a separate Java group.
+    private static void seedTimed(NamedTopic<Long> topic, Path work) throws Exception {
+        topic.ensureSubscriberGroup("clock");
+        var times = new StringBuilder();
+        try (Subscriber<Long> witness = topic.createSubscriber(Subscriber.inGroup("witness"));
+                Publisher<Long> publisher = topic.createPublisher(Publisher.OrderBy.id(1))) {
+            long previous = -1;
+            for (long n = 1; n <= 3; n++) {
+                publisher.publish(n).get(20, TimeUnit.SECONDS);
+                var row = witness.receive().get(20, TimeUnit.SECONDS);
+                long time = row.getTimestamp().toEpochMilli();
+                if (row.getChannel() != 1 || !Long.valueOf(n).equals(row.getValue())
+                        || time <= previous || !row.commit().isSuccess()) {
+                    throw new AssertionError("Unexpected Java timestamp witness");
+                }
+                previous = time;
+                times.append(time).append('\n');
+                while (n < 3 && CacheFactory.getCluster().getTimeMillis() <= time) {
+                    Thread.sleep(1);
+                }
+            }
+        }
+        Files.writeString(work.resolve("timestamps"), times);
     }
 
     private static void await(Path marker) throws Exception {

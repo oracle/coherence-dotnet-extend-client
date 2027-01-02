@@ -38,11 +38,15 @@ internal static class PagedTopicElement
         long page = PackedInteger.Read<long>(ref input);
         int offset = PackedInteger.Read<int>(ref input);
         long timestamp = PackedInteger.Read<long>(ref input);
-        if (channel < 0 || page < 0 || offset < 0 || timestamp < 0 || !input.IsEmpty)
+        if (channel < 0 || page < 0 || offset < 0 || timestamp < 0 ||
+            timestamp > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() || !input.IsEmpty)
         {
             throw new InvalidDataException("Invalid PageElement metadata.");
         }
         return new TopicDelivery(channel, new TopicPosition(page, offset),
-            codec.Deserialize(PofBinary.Unwrap(value, out _)), receipt);
+            codec.Deserialize(PofBinary.Unwrap(value, out _)), receipt)
+        {
+            Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(timestamp)
+        };
     }
 }

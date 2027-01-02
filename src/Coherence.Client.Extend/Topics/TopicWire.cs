@@ -8,6 +8,7 @@ using Oracle.Coherence.Client.Topics;
 
 using Tangosol.IO;
 using Tangosol.IO.Pof;
+using Tangosol.Net;
 using Tangosol.Util;
 
 namespace Oracle.Coherence.Client.Extend;
@@ -24,6 +25,12 @@ internal sealed class TopicWire : SimplePofContext
     internal sealed record Group(string Name, long Member);
     internal sealed record Subscriber(long Id);
     internal sealed record SeekResult(TopicPosition? Head, TopicPosition? Position);
+    // Java Instant uses floor epoch seconds and a non-negative nano adjustment.
+    internal sealed record Instant(long Seconds, int Nanos)
+    {
+        internal static Instant From(DateTimeOffset timestamp) => new(timestamp.ToUnixTimeSeconds(),
+            (int)(timestamp.UtcTicks % TimeSpan.TicksPerSecond) * 100);
+    }
     internal sealed record PageElement(Binary Binary);
     internal sealed record Committed(int Channel, TopicPosition? Position, string Status);
 
@@ -31,11 +38,12 @@ internal sealed class TopicWire : SimplePofContext
     {
         RegisterUserType(0, typeof(Exception), new ExceptionPofSerializer());
         RegisterUserType(580, typeof(TopicPosition), Controls.Serializer);
+        RegisterUserType(941, typeof(Instant), Controls.Serializer);
     }
 
     public override IPofSerializer GetPofSerializer(int typeId) => typeId switch
     {
-        540 or 541 or 542 or 545 or 546 or 547 or 560 or 582 or 583 or 589 or 593 or 599 => Controls.Serializer,
+        4 or 540 or 541 or 542 or 545 or 546 or 547 or 560 or 582 or 583 or 589 or 593 or 599 => Controls.Serializer,
         _ => base.GetPofSerializer(typeId)
     };
 
@@ -45,6 +53,13 @@ internal sealed class TopicWire : SimplePofContext
 
         public object Deserialize(IPofReader reader)
         {
+            if (reader.UserTypeId == 4)
+            {
+                // A partial seek failure can include server-private subscription
+                // keys in property 4. Keep the cause and skip that result map.
+                var error = (PortableException)new ExceptionPofSerializer().Deserialize(reader);
+                return new RequestIncompleteException(error.Message, error);
+            }
             object result = reader.UserTypeId switch
             {
                 540 => new PublisherStatus(reader.ReadInt32(0), (TopicPosition)reader.ReadObject(1)),
@@ -59,6 +74,7 @@ internal sealed class TopicWire : SimplePofContext
                 589 => new SeekResult((TopicPosition?)reader.ReadObject(0), (TopicPosition?)reader.ReadObject(1)),
                 593 => new PageElement(reader.ReadBinary(0)),
                 599 => new Subscriber(reader.ReadInt64(3)),
+                941 => new Instant(reader.ReadInt64(0), reader.ReadInt32(1)),
                 _ => throw new InvalidDataException($"Unexpected topic type {reader.UserTypeId}.")
             };
             reader.ReadRemainder();
@@ -67,9 +83,17 @@ internal sealed class TopicWire : SimplePofContext
 
         public void Serialize(IPofWriter writer, object value)
         {
-            var position = (TopicPosition)value;
-            writer.WriteInt64(0, position.Page);
-            writer.WriteInt32(1, position.Offset);
+            if (value is Instant instant)
+            {
+                writer.WriteInt64(0, instant.Seconds);
+                writer.WriteInt32(1, instant.Nanos);
+            }
+            else
+            {
+                var position = (TopicPosition)value;
+                writer.WriteInt64(0, position.Page);
+                writer.WriteInt32(1, position.Offset);
+            }
             writer.WriteRemainder(null);
         }
     }
@@ -97,10 +121,14 @@ internal sealed class TopicWire : SimplePofContext
         var position = new TopicPosition(input.ReadPackedInt64(), input.ReadPackedInt32());
         long timestamp = input.ReadPackedInt64();
         if (channel < 0 || position.Page < 0 || position.Offset < 0 || timestamp < 0 ||
+            timestamp > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() ||
             input.BaseStream.Position != element.Length)
         {
             throw new InvalidDataException("Invalid PageElement metadata.");
         }
-        return new TopicDelivery(channel, position, SerializationHelper.FromBinary(value, serializer), receipt);
+        return new TopicDelivery(channel, position, SerializationHelper.FromBinary(value, serializer), receipt)
+        {
+            Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(timestamp)
+        };
     }
 }

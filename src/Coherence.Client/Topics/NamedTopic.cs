@@ -119,6 +119,21 @@ public interface ITopicSubscriber<T> : IAsyncDisposable
     Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
+    /// <summary>Check whether this full subscriber can seek by publication time on the given channel.</summary>
+    /// <remarks>Ownership and provider capabilities can change after the check.</remarks>
+    Task<bool> CanSeekByTimestampAsync(int channel, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>Resume at the first retained element published strictly after the specified instant.</summary>
+    /// <returns>The server's seek position, or null if the channel has no tail and the cursor was unchanged.</returns>
+    /// <remarks>
+    /// Uses server publication time. At or beyond the observed tail, the next publication remains eligible
+    /// even if its timestamp is earlier than the requested time. Seeking invalidates previous deliveries on
+    /// this channel and can rewind group progress. Concurrent expiry can prevent a seek.
+    /// </remarks>
+    /// <exception cref="UncertainTopicOperationException">The server may have moved the cursor. Reopen and reconcile progress.</exception>
+    Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
     /// <summary>Receive up to the specified limit from one owned channel using the full protocol.</summary>
     Task<IReadOnlyList<TopicElement<T>>> ReceiveFromChannelAsync(int channel, int limit = 1,
         CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -159,6 +174,9 @@ public sealed class TopicElement<T>
 
     /// <summary>The opaque position within this channel.</summary>
     public TopicPosition Position { get; }
+
+    /// <summary>The server publication time in UTC, if supplied by the provider.</summary>
+    public DateTimeOffset? Timestamp { get; internal init; }
 
     /// <summary>Ask the original subscriber whether this position is committed on its channel.</summary>
     public Task<bool> IsCommittedAsync(CancellationToken cancellationToken = default) =>
