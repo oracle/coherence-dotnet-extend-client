@@ -38,8 +38,14 @@ internal sealed class CacheControls(CacheCodec codec)
         _ => throw new NotSupportedException($"Unknown aggregation {kind}.")
     };
 
-    internal byte[] Limit(FilterDefinition filter, int count) =>
-        Write(Id.Limit, Filter(filter), PofScalar.Serialize(count));
+    internal byte[] Limit(FilterDefinition filter, int count)
+    {
+        // Only the outermost PartitionedFilter selects the partitions on Java.
+        var selection = filter as PartitionSelection;
+        var predicate = Filter(selection?.Inner ?? filter, selection == null ? 0 : 1);
+        var page = Write(Id.Limit, predicate, PofScalar.Serialize(count));
+        return selection == null ? page : PartitionControls.Wrap(selection, page);
+    }
 
     internal byte[] Filter(FilterDefinition definition, int depth = 0)
     {
@@ -54,6 +60,8 @@ internal sealed class CacheControls(CacheCodec codec)
             Conjunction and => Write(Id.And, Sequence(Filter(and.Left, depth + 2), Filter(and.Right, depth + 2))),
             Disjunction or => Write(Id.Or, Sequence(Filter(or.Left, depth + 2), Filter(or.Right, depth + 2))),
             Negation not => Write(Id.Not, Filter(not.Inner, depth + 1)),
+            PartitionSelection selection when depth == 0 =>
+                PartitionControls.Wrap(selection, Filter(selection.Inner, depth + 1)),
             _ => throw new NotSupportedException("Unknown filter definition.")
         };
     }

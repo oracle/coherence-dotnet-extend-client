@@ -99,6 +99,35 @@ public class RequestCompletionTests
     }
 
     [Test]
+    public void ClosingChannelRetiresListenerBeforeFailingPendingRequests()
+    {
+        var cache = new RemoteNamedCache();
+        var channel = new TestChannel(receiver: cache);
+        var pending = channel.Begin();
+        var observer = new CloseObserver(pending);
+        cache.EventObserver = observer;
+
+        Assert.IsTrue(channel.CloseInternal(false, new ConnectionException("Disconnected"), 0));
+        Assert.IsTrue(pending.IsClosed);
+        Assert.AreEqual(1, observer.Notifications);
+        Assert.IsTrue(observer.RequestWasPending);
+    }
+
+    private sealed class CloseObserver(Request.RequestStatus pending) : RemoteNamedCache.IEventObserver
+    {
+        public int Notifications { get; private set; }
+        public bool RequestWasPending { get; private set; }
+
+        public void OnClosed()
+        {
+            Notifications++;
+            RequestWasPending = !pending.IsClosed;
+        }
+
+        public void OnEvent(CacheEvent entry) => throw new InvalidOperationException();
+    }
+
+    [Test]
     public async Task ClosingChannelFailsAllOutstandingRequestsAndIgnoresLateReplies()
     {
         var channel = new TestChannel();
@@ -240,9 +269,10 @@ public class RequestCompletionTests
 
         public bool ObservedPendingClose { get; private set; }
 
-        public TestChannel(Connection connection = null)
+        public TestChannel(Connection connection = null, RemoteNamedCache receiver = null)
         {
             Id = 1;
+            Receiver = receiver;
             Connection = connection ?? new Connection { ConnectionManager = new TcpInitiator() };
             IsOpen = true;
         }

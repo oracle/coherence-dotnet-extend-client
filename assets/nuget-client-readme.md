@@ -211,6 +211,16 @@ var matches = await amounts.QueryOrderedAsync(range, 1000,
     (left, right) => right.Value.CompareTo(left.Value));
 ```
 
+To restrict the query to specific partitions, apply `InPartitions` after building the complete predicate. For example, if the cache service has 257 partitions, the following selects four of them.
+
+```csharp
+var scoped = range.InPartitions(257, 0, 63, 64, 256);
+var rows = await amounts.QueryAsync(scoped, maxResults: 1000);
+long? subtotal = await amounts.AggregateAsync(Aggregations.LongSum(), scoped);
+```
+
+The first argument must match the partitioned service's configured count (1–32767). Supply at least one zero-based partition ID. The filter copies the IDs and ignores duplicates. Java requires partition selection at the outermost level. Applying `And`, `Or`, `Not` or another `InPartitions` around it fails locally. Both providers keep the query limit inside the selection. One-shot count and sum use the complete selection.
+
 `QueryAsync(filter, maxResults)` requests at most one extra matching entry with a Java `LimitFilter`. It throws `InvalidOperationException` if more than `maxResults` match, so the caller never mistakes a truncated query for a complete one. `QueryOrderedAsync` checks the same limit before sorting the complete result locally. Comparisons supplied by the application run in .NET. Counts, sums and queries are separate requests and can see intervening changes.
 
 To filter by a Java property, use a single server-side name such as `Extractors.Property<Address, string>("city")`. Call `AddIndexAsync(extractor, ordered: true)` to request an index in natural order. Indexes affect the whole cache. Only the owner should call `RemoveIndexAsync(extractor)`. A lost reply after dispatch raises `UncertainMutationException`. The client never replays index changes.

@@ -69,6 +69,7 @@ Specifying TLS options with an HTTP address fails before connecting.
 | Explicit destruction | CacheService by name on the active connection | CacheService v1 by cache ID |
 | Readiness and peer destruction | NamedCache v11 readiness and inferred closure | CacheService v1 readiness and explicit destroy event |
 | Bounded entry queries | NamedCache query with a limit filter | QueryEntries with a limit filter |
+| Partition selection | Outermost `InPartitions` for bounded queries and one-shot aggregates | Same Java partition mask over standalone POF |
 | Unfiltered scans | NamedCache query with a partition cookie | PageOfEntries with a partition cookie |
 | Add and remove indexes | NamedCache IndexRequest | CacheService Index |
 | One-shot count and long sum | AggregateFilterRequest | CacheService Aggregate |

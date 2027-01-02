@@ -9,6 +9,7 @@
     <AssemblyOriginatorKeyFile>../../keys/Coherence-AssemblyKey.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/PartitionQueries.cs" Link="PartitionQueries.cs" />
     <Compile Include="../Shared/QueryScan.cs" Link="QueryScan.cs" />
     <Compile Include="../Shared/ProcessorChecks.cs" Link="ProcessorChecks.cs" />
     <ProjectReference Include="../../src/Coherence.Client.Extend/Coherence.Client.Extend.csproj" />

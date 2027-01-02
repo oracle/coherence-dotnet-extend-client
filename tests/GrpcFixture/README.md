@@ -33,6 +33,7 @@ The [stock update example](../ProviderConsumer/Stock.cs) compiles against the sh
 * Return an immediate HTTP 401 from an in-process handler. Verify that connection startup preserves the gRPC authentication status even if the response arrives before the first write.
 * Negotiate `CacheService` version 2, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
 * Create an ordered index, run bounded filtered queries and one-shot aggregates, and scan the same mappings on both transports. Check stored nulls, overflow and index updates.
+* Seed one key per partition from each provider. Query from the other provider and check selected partition IDs, overflow, a stored null, count and sum across 64-bit mask boundaries.
 * Put one entry in each of the fixture's 257 partitions and scan in groups of 31, limiting each wire transfer to 200 rows. The gRPC cookie must identify the cache. The Java proxy may omit the cache ID on subsequent map rows for that request.
 * Verify continuous count and sum with both providers. Negotiate a separate version 1 stream and check that it rejects continuous aggregation locally while readiness still works.
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
