@@ -93,8 +93,19 @@ public static class PofScalar
     /// <summary>Read exactly one scalar. Compact integer tags decode to <see cref="int"/>.</summary>
     public static object? Deserialize(ReadOnlySpan<byte> payload)
     {
+        object? value = Read(ref payload);
+        if (!payload.IsEmpty)
+        {
+            throw new InvalidDataException("Unexpected bytes after the POF scalar.");
+        }
+        return value;
+    }
+
+    // Control records such as a Java Fragment contain consecutive scalar fields.
+    internal static object? Read(ref ReadOnlySpan<byte> payload)
+    {
         int tag = PackedInteger.Read<int>(ref payload);
-        object? value = tag switch
+        return tag switch
         {
             PofTags.Null => null,
             PofTags.Boolean => PackedInteger.Read<int>(ref payload) != 0,
@@ -115,11 +126,6 @@ public static class PofScalar
             >= PofTags.TinyZero - 22 and <= PofTags.TinyZero + 1 => PofTags.TinyZero - tag,
             _ => throw new NotSupportedException($"Unsupported POF scalar tag {tag}.")
         };
-        if (!payload.IsEmpty)
-        {
-            throw new InvalidDataException("Unexpected bytes after the POF scalar.");
-        }
-        return value;
     }
 
     private static int ModifiedLength(string text)
@@ -212,7 +218,7 @@ public static class PofScalar
         return value;
     }
 
-    private static string ReadString(ref ReadOnlySpan<byte> payload)
+    internal static string ReadString(ref ReadOnlySpan<byte> payload)
     {
         int length = PackedInteger.Read<int>(ref payload);
         if ((uint)length > (uint)payload.Length)

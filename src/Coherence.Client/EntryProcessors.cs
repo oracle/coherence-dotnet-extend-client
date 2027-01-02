@@ -9,7 +9,7 @@ using Oracle.Coherence.Client.Query;
 namespace Oracle.Coherence.Client.Processing;
 
 /// <summary>Server-side operations on an existing mapping, reusable across both providers.</summary>
-public static class Processors
+public static partial class Processors
 {
     /// <summary>Read a value or one of its properties on the storage member.</summary>
     public static EntryProcessor<TValue, TResult> Extract<TValue, TResult>(Extractor<TValue, TResult> extractor)
@@ -91,7 +91,14 @@ public static class CacheProcessorExtensions
     }
 }
 
-internal abstract record ProcessorDefinition(bool Mutates);
+// A server-owned result type can have a dedicated reader without changing the
+// application's type registry. Both providers pass the same cache binary.
+internal delegate object? ProcessorDecoder(ReadOnlySpan<byte> binary, bool batch);
+
+internal abstract record ProcessorDefinition(bool Mutates)
+{
+    internal virtual ProcessorDecoder? Decoder => null;
+}
 internal sealed record ExtractValue(Projection Projection) : ProcessorDefinition(false);
 internal sealed record IncrementValue(long Delta, bool ReturnPrevious) : ProcessorDefinition(true);
 internal sealed record MultiplyValue(long Factor, bool ReturnPrevious) : ProcessorDefinition(true);

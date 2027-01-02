@@ -7,6 +7,7 @@
 using Oracle.Coherence.Client.Processing;
 using Oracle.Coherence.Client.Query;
 using Tangosol.Net.Cache;
+using Tangosol.Util.Extractor;
 using Tangosol.Util.Filter;
 using Tangosol.Util.Processor;
 
@@ -19,6 +20,8 @@ internal static class CacheProcessors
         IEntryProcessor processor = definition switch
         {
             ExtractValue read => new ExtractorProcessor(CacheQueries.Extract(read.Projection)),
+            ExtractFragment fragment => new ExtractorProcessor(new FragmentExtractor(
+                CacheQueries.Extract(fragment.First), CacheQueries.Extract(fragment.Second))),
             IncrementValue add => new NumberIncrementor((string)null!, add.Delta, add.ReturnPrevious),
             MultiplyValue multiply => new NumberMultiplier((string)null!, multiply.Factor, multiply.ReturnPrevious),
             _ => throw new NotSupportedException("Unknown processor definition.")

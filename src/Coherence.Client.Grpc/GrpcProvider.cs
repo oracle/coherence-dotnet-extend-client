@@ -387,11 +387,12 @@ internal sealed partial class GrpcCache(GrpcSession session, CacheCodec context,
             definition.Mutates ? name : null).ConfigureAwait(false);
         try
         {
+            var decoder = definition.Decoder;
             foreach (var reply in replies)
             {
                 token.ThrowIfCancellationRequested();
                 var row = Payload(reply, binding.Id, allowMissingId: true).Unpack<BinaryKeyAndValue>();
-                batch.Receive(row.Key, Decode(row.Value));
+                batch.Receive(row.Key, DecodeProcessor(row.Value, decoder, batch: true));
             }
             return batch.Complete();
         }
@@ -407,7 +408,7 @@ internal sealed partial class GrpcCache(GrpcSession session, CacheCodec context,
     protected override byte[] CreateProcessor(ProcessorDefinition definition) => CacheControls.Processor(definition);
 
     protected override async Task<TResult> InvokeCoreAsync<TResult>(object key, byte[] processor, bool mutation,
-        Func<object?, TResult> read, CancellationToken token)
+        Func<object?, TResult> read, ProcessorDecoder? decoder, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var encoded = Encode(key);
@@ -424,13 +425,16 @@ internal sealed partial class GrpcCache(GrpcSession session, CacheCodec context,
             {
                 throw new InvalidDataException("Mismatched processor response key.");
             }
-            return read(Decode(entry.Value));
+            return read(DecodeProcessor(entry.Value, decoder, batch: false));
         }
         catch (Exception error) when (mutation)
         {
             throw new UncertainMutationException(name, error);
         }
     }
+
+    private object? DecodeProcessor(ByteString result, ProcessorDecoder? decoder, bool batch) =>
+        decoder == null || (result.IsEmpty && !batch) ? Decode(result) : decoder(result.Span, batch);
 
     public Task RemoveAsync(object key, CancellationToken token)
     {

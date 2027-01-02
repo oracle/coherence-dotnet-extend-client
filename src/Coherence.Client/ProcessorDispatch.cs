@@ -17,14 +17,15 @@ internal abstract class ProcessorDispatch<TProcessor>
 
     public Task<bool> TryMutateAsync(object key, CacheValue<object?> expected,
         CacheValue<object?> replacement, CancellationToken token) =>
-        InvokeCoreAsync(key, CreateMutation(expected, replacement), true, Applied, token);
+        InvokeCoreAsync(key, CreateMutation(expected, replacement), true, Applied, null, token);
 
     public Task<CacheValue<TResult>> InvokeAsync<TResult>(object key, ProcessorDefinition definition,
         CancellationToken token) =>
-        InvokeCoreAsync(key, CreateProcessor(definition), definition.Mutates, ProcessorResult.Read<TResult>, token);
+        InvokeCoreAsync(key, CreateProcessor(definition), definition.Mutates, ProcessorResult.Read<TResult>,
+            definition.Decoder, token);
 
     protected abstract Task<TResult> InvokeCoreAsync<TResult>(object key, TProcessor processor, bool mutation,
-        Func<object?, TResult> read, CancellationToken token);
+        Func<object?, TResult> read, ProcessorDecoder? decoder, CancellationToken token);
 
     private static bool Applied(object? result) => result switch
     {

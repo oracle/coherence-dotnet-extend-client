@@ -293,6 +293,26 @@ The presence check and the processor run in one server invocation. A missing key
 
 `Increment` and `Multiply` operate on signed 64-bit values using Java long arithmetic. They return the updated value unless you request the previous one. If a mutation loses confirmation after dispatch, reconcile the value before retrying. The client raises `UncertainMutationException` and never automatically replays the operation.
 
+### Projecting two properties
+
+Use `Processors.Fragment` to read two named properties from one entry in one invocation. The storage member runs Java's `FragmentExtractor`. The client returns a tuple in the order you requested, even when Java sends the fields in a different order.
+
+```csharp
+var location = Processors.Fragment(
+    Extractors.Property<Address, string?>("city"),
+    Extractors.Property<Address, string?>("state"));
+var billing = await addresses.InvokeAsync("billing", location);
+if (billing.Found)
+{
+    var (cityName, stateName) = billing.Value;
+    Console.WriteLine($"{cityName}, {stateName}");
+}
+```
+
+Both `InvokeAsync` and `InvokeAllAsync` support this processor. Missing mappings follow the usual presence rules. A present mapping can produce two null fields. Use distinct, single property names with the exact Java scalar types mapped to `bool`, `byte`, `char`, `short`, `int`, `long`, `float`, `double` or `string`. Use nullable types where needed. Identity, paths, methods, nested fragments and model-valued properties are outside this projection.
+
+The deployment must use POF with the standard Java `FragmentExtractor` and `Fragment` registrations. The fragment result is decoded independently of the application's model registry. Extend requires NamedCache protocol v11 or newer and rejects older proxies locally. With gRPC, support depends on the server's POF types. A server error propagates to the caller. Neither provider fetches the whole value as a fallback.
+
 ### Processing a set of keys
 
 Use the same processor with `InvokeAllAsync` to send a single request for an explicit collection of keys.

@@ -188,6 +188,7 @@ try
             await Tangosol.Client.ProcessorChecks.VerifyAsync(extend, grpc);
             Console.WriteLine("Verified single-key POF processors across providers.");
             await Tangosol.Client.ProcessorChecks.VerifyBatchAsync(extend, grpc);
+            await FragmentProjection.VerifyAsync(extend, grpc);
             await CacheQueryInterop.VerifyAsync(extend, grpc);
             await Update(extend, name, key, "classic", "extend");
             await Update(grpc, name, key, "extend", "grpc");
