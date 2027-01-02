@@ -6,6 +6,7 @@
  */
 using System.Net.Security;
 using Oracle.Coherence.Client.Serialization;
+using Oracle.Coherence.Client.Topics;
 using Oracle.Coherence.Pof;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
@@ -75,17 +76,20 @@ public static class GrpcProvider
             var init = CreateInit(scope, heartbeat);
             Task<GrpcConnection> Open(CancellationToken ct) =>
                 GrpcConnection.ConnectAsync(endpoint, init, timeout, ct, configureTls);
-            return await OpenSessionAsync(Open, token, models, pof).ConfigureAwait(false);
+            Task<GrpcConnection> OpenTopics(CancellationToken ct) =>
+                GrpcConnection.OpenTopicStreamAsync(endpoint, scope, heartbeat, timeout, configureTls, ct);
+            return await OpenSessionAsync(Open, token, models, pof, OpenTopics).ConfigureAwait(false);
         });
     }
 
     internal static async Task<GrpcSession> OpenSessionAsync(Func<CancellationToken, Task<GrpcConnection>> open,
-        CancellationToken token, PofContext? models = null, string? configuration = null)
+        CancellationToken token, PofContext? models = null, string? configuration = null,
+        Func<CancellationToken, Task<GrpcConnection>>? openTopics = null)
     {
         var context = configuration == null
             ? new StandaloneCodec(models ?? PofContext.CreateBuilder().Build())
             : FromClassicConfiguration(configuration);
-        return new GrpcSession(await open(token).ConfigureAwait(false), context, open);
+        return new GrpcSession(await open(token).ConfigureAwait(false), context, open, openTopics);
     }
 
     // Only an explicit XML request can load this fixed, signed adapter. A pure
@@ -117,8 +121,9 @@ public static class GrpcProvider
     };
 }
 
-internal sealed class GrpcSession(GrpcConnection initial, CacheCodec context,
-    Func<CancellationToken, Task<GrpcConnection>> connect) : ISessionTransport
+internal sealed partial class GrpcSession(GrpcConnection initial, CacheCodec context,
+    Func<CancellationToken, Task<GrpcConnection>> connect,
+    Func<CancellationToken, Task<GrpcConnection>>? openTopics = null) : ISessionTransport, ITopicSessionTransport
 {
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _shutdown = new();
