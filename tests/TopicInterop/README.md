@@ -103,6 +103,12 @@ Here `publishedAt` is a `DateTimeOffset`. A timestamp seek selects the first ret
 
 The client first reads the tail and peeks at its timestamp. At or beyond that time it seeks once to the observed position, leaving later appends eligible even if their timestamps precede the requested time. On an empty channel it sends no seek. If the observed tail cannot be verified, the operation fails before sending a seek. Retention and ownership can still change during the operation. The same receipt and uncertain outcome rules apply as for position seek.
 
+### Reconcile a rewind
+
+If a group has already committed past a requested position, verify progress before resuming. In a five-message test, CE 15.1.1-0-6, 26.1.0-0-0 and 26.10 acknowledged a rewind from message 3 to message 2 while retaining the commit at 3. The client raised `UncertainTopicOperationException`. A fresh Java reader resumed at 4. The tested 27.01 development snapshot moved the commit back to 2 and resumed at 3.
+
+After a rewind before the first message, the 15.1.1 and 26.1.0 builds still reported two remaining messages even though the group could read all five again. Use committed positions and actual delivery to reconcile an uncertain rewind. Treat `GetRemainingMessagesAsync` as advisory after a seek.
+
 ## Lifetime and recovery
 
 * The shared handle belongs to a session and name. Its type cannot change while it is active. Disposing it closes its local children and preserves the remote topic and durable groups.

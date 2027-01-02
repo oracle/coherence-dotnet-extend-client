@@ -121,45 +121,63 @@ internal sealed partial class NamedTopic<T>
         public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(position);
-            return RunAsync(async ct => (await SeekAsync(channel, position, null, ct).ConfigureAwait(false))!, cancellationToken);
+            return RunAsync(async ct =>
+            {
+                await CheckSeekAsync(channel, false, ct).ConfigureAwait(false);
+                return await SeekAndVerifyAsync(channel, () => transport.SeekAsync(channel, position, ct), ct)
+                    .ConfigureAwait(false);
+            }, cancellationToken);
         }
 
         public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
-            RunAsync(ct => SeekAsync(channel, null, timestamp, ct), cancellationToken);
-
-        private async Task<TopicPosition?> SeekAsync(int channel, TopicPosition? position, DateTimeOffset? timestamp,
-            CancellationToken token)
-        {
-            CheckCursor();
-            if (!SupportsSeek(timestamp.HasValue))
+            RunAsync<TopicPosition?>(async ct =>
             {
-                throw new NotSupportedException("Seek requires a verified full subscriber binding.");
-            }
-            await CheckOwnerAsync(channel, token).ConfigureAwait(false);
-            if (timestamp.HasValue)
-            {
+                await CheckSeekAsync(channel, true, ct).ConfigureAwait(false);
                 // Older proxies try to seek to a null position when nothing is strictly later.
                 // Resolve that case before dispatch. A racing append must remain readable.
-                var tails = await transport.GetTailsAsync(token).ConfigureAwait(false);
+                var tails = await transport.GetTailsAsync(ct).ConfigureAwait(false);
                 if (!tails.TryGetValue(channel, out var tail)) return null;
-                var row = await transport.PeekAsync(channel, tail, token).ConfigureAwait(false);
+                var row = await transport.PeekAsync(channel, tail, ct).ConfigureAwait(false);
                 if (row?.Timestamp is not { } published || row.Channel != channel || row.Position != tail)
                 {
                     throw new InvalidDataException("Could not verify the publication time at the channel tail.");
                 }
-                if (timestamp.Value >= published) position = tail;
+                return await SeekAndVerifyAsync(channel, () => SeekByTimeAsync(channel, timestamp, tail, published, ct), ct)
+                    .ConfigureAwait(false);
+            }, cancellationToken);
+
+        private async Task<TopicPosition> SeekByTimeAsync(int channel, DateTimeOffset timestamp, TopicPosition tail,
+            DateTimeOffset published, CancellationToken token)
+        {
+            bool atTail = timestamp >= published;
+            var result = atTail
+                ? await transport.SeekAsync(channel, tail, token).ConfigureAwait(false)
+                : await transport.SeekAsync(channel, timestamp, token).ConfigureAwait(false);
+            if (result == null || atTail && result != tail)
+            {
+                throw new UncertainTopicOperationException("seek",
+                    new InvalidDataException("The server did not confirm the requested seek."));
             }
+            return result;
+        }
+
+        private Task CheckSeekAsync(int channel, bool byTime, CancellationToken token)
+        {
+            CheckCursor();
+            if (!SupportsSeek(byTime))
+            {
+                throw new NotSupportedException("Seek requires a verified full subscriber binding.");
+            }
+            return CheckOwnerAsync(channel, token);
+        }
+
+        private async Task<TopicPosition> SeekAndVerifyAsync(int channel, Func<Task<TopicPosition>> dispatch,
+            CancellationToken token)
+        {
             token.ThrowIfCancellationRequested();
             try
             {
-                var result = position != null
-                    ? await transport.SeekAsync(channel, position, token).ConfigureAwait(false)
-                    : await transport.SeekAsync(channel, timestamp!.Value, token).ConfigureAwait(false);
-                if (result == null || timestamp.HasValue && position != null && result != position)
-                {
-                    throw new UncertainTopicOperationException("seek",
-                        new InvalidDataException("The server did not confirm the requested seek."));
-                }
+                var result = await dispatch().ConfigureAwait(false);
                 await VerifySeekAsync(channel, result, token).ConfigureAwait(false);
                 _seeks[channel] = _seeks.GetValueOrDefault(channel) + 1;
                 return result;

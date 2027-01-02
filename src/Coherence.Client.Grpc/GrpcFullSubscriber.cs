@@ -187,7 +187,8 @@ internal sealed partial class GrpcTopic
         {
             var seek = new Wire.SeekRequest { ByPosition = new Wire.MapOfChannelAndPosition() };
             seek.ByPosition.Positions.Add(channel, Address(channel, position).Position);
-            return (await SeekAsync(channel, seek, token).ConfigureAwait(false))!;
+            return await SeekAsync(channel, seek, token).ConfigureAwait(false)
+                ?? throw new UncertainTopicOperationException("seek", new InvalidDataException("Missing gRPC seek position."));
         }
 
         public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken token)

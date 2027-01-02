@@ -54,9 +54,9 @@ internal interface ISubscriberTransport : IAsyncDisposable, ISubscriberConnectio
     // Bind to the initialized reader. Simple protocol negotiation alone
     // cannot certify that queued messages become readable after a seek.
     bool SupportsSeek => false;
+    bool SupportsTimestampSeek => false;
     Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token) =>
         throw new NotSupportedException();
-    bool SupportsTimestampSeek => false;
     Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken token) =>
         throw new NotSupportedException();
     Task<bool> IsCommittedAsync(TopicDelivery delivery, CancellationToken token);

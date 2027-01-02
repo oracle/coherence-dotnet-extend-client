@@ -196,7 +196,8 @@ internal sealed partial class ExtendTopic
             SendSeekAsync(index, TopicWire.Instant.From(timestamp), token);
 
         public async Task<TopicPosition> SeekAsync(int index, TopicPosition position, CancellationToken token) =>
-            (await SendSeekAsync(index, position, token).ConfigureAwait(false))!;
+            await SendSeekAsync(index, position, token).ConfigureAwait(false)
+            ?? throw new UncertainTopicOperationException("seek", new InvalidDataException("Missing Extend seek position."));
 
         private Task<TopicPosition?> SendSeekAsync(int index, object target, CancellationToken token)
         {
@@ -218,27 +219,28 @@ internal sealed partial class ExtendTopic
                 {
                     w.WriteDictionary(11, targets);
                 }
-            }, r =>
+            }, r => ReadSeekResult(r, index, owner, byTime), token, "seek");
+        }
+
+        private static TopicPosition? ReadSeekResult(TopicReply reply, int index, object owner, bool byTime)
+        {
+            if (reply.Assignment?.Owner(index) != owner || reply.Result is not IDictionary map)
             {
-                if (r.Assignment?.Owner(index) != owner || r.Result is not IDictionary map)
-                {
-                    throw new InvalidDataException("Unconfirmed Extend seek position or channel ownership.");
-                }
-                if (byTime && map.Count == 0)
-                {
-                    return null;
-                }
-                // Java seeks to the preceding page's end when the first
-                // match starts a page. Only page zero has a negative predecessor.
-                if (map.Count != 1 ||
-                    map[index] is not TopicWire.SeekResult { Head: { } head, Position: { } actual } ||
-                    !IsBoundary(head) || !IsBoundary(actual) &&
-                    !(byTime && head is { Page: 0, Offset: 0 } && actual is { Page: -1, Offset: int.MaxValue }))
-                {
-                    throw new InvalidDataException("Invalid Extend seek result.");
-                }
-                return actual;
-            }, token, "seek");
+                throw new InvalidDataException("Unconfirmed Extend seek position or channel ownership.");
+            }
+            if (byTime && map.Count == 0) return null;
+            if (map.Count != 1 ||
+                map[index] is not TopicWire.SeekResult { Head: { } head, Position: { } actual } || !IsBoundary(head))
+            {
+                throw new InvalidDataException("Invalid Extend seek result.");
+            }
+            // A timestamp match at the start of page zero has a negative predecessor.
+            bool beforeFirst = byTime && head is { Page: 0, Offset: 0 } && actual is { Page: -1, Offset: int.MaxValue };
+            if (!IsBoundary(actual) && !beforeFirst)
+            {
+                throw new InvalidDataException("Invalid Extend seek position.");
+            }
+            return actual;
         }
     }
 }

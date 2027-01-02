@@ -424,66 +424,68 @@ internal static class ExtendTopicChecks
         var position = new TopicPosition(7, 3);
         var result = new TopicWire.SeekResult(new TopicPosition(7, 4), position);
         foreach (string operation in new[] { "receive", "position", "timestamp" })
-        foreach (string fault in new[] { "canceled", "lost", "missing", "malformed", "partial", "invalid predecessor" })
         {
-            if (operation == "receive" && fault is "partial" or "invalid predecessor") continue;
-            var h = new Harness([1]);
-            var sub = new ExtendTopic.Subscriber(h.Topic, h.Receiver, TopicSubscriberMode.Full);
-            h.Expect(h.Topic, 10, new object[] { 0L, 0L, new object[] { position, position } });
-            Wait(sub.InitializeAsync(true, default));
-            h.Expect(h.Topic, 13, Array.Empty<int>());
-            Wait(sub.GetOwnedChannelsAsync(default));
-            using var cancellation = new CancellationTokenSource();
-            bool seek = operation != "receive";
-            Task Dispatch(CancellationToken token) => operation switch
+            foreach (string fault in new[] { "canceled", "lost", "missing", "malformed", "partial", "invalid predecessor" })
             {
-                "timestamp" => sub.SeekAsync(1, DateTimeOffset.UnixEpoch, token),
-                "position" => sub.SeekAsync(1, position, token),
-                _ => sub.ReceiveFromChannelAsync(1, 2, token)
-            };
-            Throws<OperationCanceledException>(() => Wait(Dispatch(new CancellationToken(true))));
-            Check(h.Peer.Posts == 2 && sub.SupportsSeek, "Anonymous initialization or pre-cancel moved the cursor");
-
-            if (fault == "canceled")
-            {
-                h.Peer.OnPost = _ => cancellation.Cancel();
-            }
-            else if (fault == "partial")
-            {
-                h.Peer.OnPost = request => h.Topic.Receive(new TopicReply
+                if (operation == "receive" && fault is "partial" or "invalid predecessor") continue;
+                var h = new Harness([1]);
+                var sub = new ExtendTopic.Subscriber(h.Topic, h.Receiver, TopicSubscriberMode.Full);
+                h.Expect(h.Topic, 10, new object[] { 0L, 0L, new object[] { position, position } });
+                Wait(sub.InitializeAsync(true, default));
+                h.Expect(h.Topic, 13, Array.Empty<int>());
+                Wait(sub.GetOwnedChannelsAsync(default));
+                using var cancellation = new CancellationTokenSource();
+                bool seek = operation != "receive";
+                Task Dispatch(CancellationToken token) => operation switch
                 {
-                    Channel = h.Topic, RequestId = request.Id, IsFailure = true,
-                    Result = new Tangosol.Net.RequestIncompleteException("Partial seek failure")
-                });
-            }
-            else
-            {
-                object? response = fault switch
-                {
-                    "missing" => null,
-                    "invalid predecessor" => new Hashtable
-                    {
-                        [1] = new TopicWire.SeekResult(position, new TopicPosition(-1, int.MaxValue))
-                    },
-                    "malformed" when seek => new Hashtable { [0] = result },
-                    "malformed" => new TopicWire.Received([], "UnknownSubscriber"),
-                    _ when seek => new Hashtable { [1] = result },
-                    _ => new TopicWire.Received([], "Exhausted")
+                    "timestamp" => sub.SeekAsync(1, DateTimeOffset.UnixEpoch, token),
+                    "position" => sub.SeekAsync(1, position, token),
+                    _ => sub.ReceiveFromChannelAsync(1, 2, token)
                 };
-                h.Expect(h.Topic, seek ? 23 : 14, response, () =>
+                Throws<OperationCanceledException>(() => Wait(Dispatch(new CancellationToken(true))));
+                Check(h.Peer.Posts == 2 && sub.SupportsSeek, "Anonymous initialization or pre-cancel moved the cursor");
+
+                if (fault == "canceled")
                 {
-                    if (fault == "lost")
+                    h.Peer.OnPost = _ => cancellation.Cancel();
+                }
+                else if (fault == "partial")
+                {
+                    h.Peer.OnPost = request => h.Topic.Receive(new TopicReply
                     {
-                        Event(h.Receiver, [10, 0x41, 8, 0x40]);
-                        h.Receiver.Assign([1]);
-                    }
-                });
+                        Channel = h.Topic, RequestId = request.Id, IsFailure = true,
+                        Result = new Tangosol.Net.RequestIncompleteException("Partial seek failure")
+                    });
+                }
+                else
+                {
+                    object? response = fault switch
+                    {
+                        "missing" => null,
+                        "invalid predecessor" => new Hashtable
+                        {
+                            [1] = new TopicWire.SeekResult(position, new TopicPosition(-1, int.MaxValue))
+                        },
+                        "malformed" when seek => new Hashtable { [0] = result },
+                        "malformed" => new TopicWire.Received([], "UnknownSubscriber"),
+                        _ when seek => new Hashtable { [1] = result },
+                        _ => new TopicWire.Received([], "Exhausted")
+                    };
+                    h.Expect(h.Topic, seek ? 23 : 14, response, () =>
+                    {
+                        if (fault == "lost")
+                        {
+                            Event(h.Receiver, [10, 0x41, 8, 0x40]);
+                            h.Receiver.Assign([1]);
+                        }
+                    });
+                }
+                if (seek) Throws<UncertainTopicOperationException>(() => Wait(Dispatch(cancellation.Token)));
+                else if (fault == "canceled") Throws<OperationCanceledException>(() => Wait(Dispatch(cancellation.Token)));
+                else Throws<InvalidDataException>(() => Wait(Dispatch(cancellation.Token)));
+                Check(h.Peer.Posts == 3 && !h.Topic.IsOpen && !sub.SupportsSeek && !sub.IsDisconnected,
+                    "A failed cursor operation was replayed or left a reusable reader");
             }
-            if (seek) Throws<UncertainTopicOperationException>(() => Wait(Dispatch(cancellation.Token)));
-            else if (fault == "canceled") Throws<OperationCanceledException>(() => Wait(Dispatch(cancellation.Token)));
-            else Throws<InvalidDataException>(() => Wait(Dispatch(cancellation.Token)));
-            Check(h.Peer.Posts == 3 && !h.Topic.IsOpen && !sub.SupportsSeek && !sub.IsDisconnected,
-                "A failed cursor operation was replayed or left a reusable reader");
         }
     }
 

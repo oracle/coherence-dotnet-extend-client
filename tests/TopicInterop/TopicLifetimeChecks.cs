@@ -330,23 +330,32 @@ internal static class TopicLifetimeChecks
         internal DateTimeOffset? SoughtTime;
         internal TopicPosition? CanCommit;
         internal bool MissingPosition;
-        public Task<IReadOnlyDictionary<int, TopicPosition>> GetTailsAsync(CancellationToken token) =>
-            Task.FromResult<IReadOnlyDictionary<int, TopicPosition>>(Tail == null
+        public Task<IReadOnlyDictionary<int, TopicPosition>> GetTailsAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyDictionary<int, TopicPosition>>(Tail == null
                 ? new Dictionary<int, TopicPosition>() : new Dictionary<int, TopicPosition> { [1] = Tail });
+        }
 
-        public Task<TopicDelivery?> PeekAsync(int channel, TopicPosition position, CancellationToken token) =>
-            Task.FromResult(Peek);
+        public Task<TopicDelivery?> PeekAsync(int channel, TopicPosition position, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(channel == 1 && position == Tail, "Peek did not target the observed channel tail");
+            return Task.FromResult(Peek);
+        }
+
+        public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<int>>(Owned);
 
         public Task<TopicPosition?> SeekAsync(int channel, DateTimeOffset timestamp, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
+            Check(channel == 1, "Timestamp seek targeted the wrong channel");
             SoughtTime = timestamp;
             ++Seeks;
             if (LoseSeek) throw new UncertainTopicOperationException("seek", new IOException("Lost confirmation"));
             return Task.FromResult<TopicPosition?>(MissingPosition ? null : new TopicPosition(3, 1));
         }
-
-        public Task<IReadOnlyList<int>> GetOwnedChannelsAsync(CancellationToken token) =>
-            Task.FromResult<IReadOnlyList<int>>(Owned);
 
         public Task<TopicPosition> SeekAsync(int channel, TopicPosition position, CancellationToken token)
         {

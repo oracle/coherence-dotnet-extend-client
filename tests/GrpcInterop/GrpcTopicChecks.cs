@@ -412,7 +412,10 @@ internal static class GrpcTopicChecks
             new Wire.SeekResponse { Positions = { [0] = result.Positions[1] } });
         await CheckUncertain(wrongChannel, cancelled: false);
 
-        foreach (bool nested in new[] { false, true })
+        await CheckPartialSeekAsync(false);
+        await CheckPartialSeekAsync(true);
+
+        async Task CheckPartialSeekAsync(bool nested)
         {
             var partial = group.SeekAsync(1, instant, token);
             long requestId = await peer.NextAsync(Request.SeekSubscriber, byTime);
@@ -425,7 +428,10 @@ internal static class GrpcTopicChecks
                 throw new InvalidDataException("Accepted a partial timestamp seek.");
             }
             catch (UncertainTopicOperationException error)
-                when (error.InnerException is InvalidOperationException { Message: "Partial failure" }) { }
+            {
+                Check(error.InnerException is InvalidOperationException { Message: "Partial failure" },
+                    "Lost the cause of the partial seek.");
+            }
         }
 
         // Losing and regaining channel 1 between preflight and dispatch still fences the original request.
