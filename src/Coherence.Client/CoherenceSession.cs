@@ -7,6 +7,7 @@
 using Oracle.Coherence.Client.Events;
 using Oracle.Coherence.Client.Processing;
 using Oracle.Coherence.Client.Query;
+using Oracle.Coherence.Client.Topics;
 
 namespace Oracle.Coherence.Client;
 
@@ -42,6 +43,15 @@ internal interface ICacheTransport : IAsyncDisposable
 
 internal sealed class CoherenceSession(ISessionTransport transport) : ICoherenceSession
 {
+    // A slow topic handshake must not serialize unrelated cache acquisitions.
+    private readonly TopicRegistry _topics = new(transport);
+
+    public Task<INamedTopic<T>> GetTopicAsync<T>(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_shutdown.IsCancellationRequested, this);
+        return _topics.GetAsync<T>(name, cancellationToken);
+    }
+
     // Serialize resource ownership changes, never cache reads and writes.
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly Dictionary<string, CacheHandle> _caches = new(StringComparer.Ordinal);
@@ -110,6 +120,7 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
 
     private async Task DisposeCoreAsync()
     {
+        var closingTopics = _topics.DisposeAsync().AsTask();
         await _shutdown.CancelAsync().ConfigureAwait(false);
         await _lifecycle.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
@@ -117,7 +128,8 @@ internal sealed class CoherenceSession(ISessionTransport transport) : ICoherence
             _disposed = true;
             try
             {
-                await Task.WhenAll(_caches.Values.Select(handle => handle.CloseAsync())).ConfigureAwait(false);
+                await Task.WhenAll(_caches.Values.Select(handle => handle.CloseAsync()).Append(closingTopics))
+                    .ConfigureAwait(false);
             }
             finally
             {
