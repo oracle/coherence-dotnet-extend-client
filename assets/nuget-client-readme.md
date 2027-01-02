@@ -215,6 +215,8 @@ var matches = await amounts.QueryOrderedAsync(range, 1000,
 
 To filter by a Java property, use a single server-side name such as `Extractors.Property<Address, string>("city")`. Call `AddIndexAsync(extractor, ordered: true)` to request an index in natural order. Indexes affect the whole cache. Only the owner should call `RemoveIndexAsync(extractor)`. A lost reply after dispatch raises `UncertainMutationException`. The client never replays index changes.
 
+Use `Extractors.Property<Address, string?>("city").Matches("(?i)boston|cambridge")` for a case-insensitive match on either city. Extend and gRPC send the original pattern to Java. It must match the entire result of Java's `String.valueOf`, so a pattern of `"null"` matches both a null value and the literal string. Use `EqualTo(null)` to select only nulls. Java checks pattern syntax when evaluating the filter.
+
 ### Watching a bounded result
 
 Use `Oracle.Coherence.Client.Views` and `Oracle.Coherence.Client.Query` to watch a small filtered result. The first iteration registers the listener before querying. The server evaluates the filter and the optional comparison orders each complete result in .NET.

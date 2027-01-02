@@ -38,6 +38,15 @@ public sealed class Extractor<TValue, TProperty>
     /// <summary>Match unequal values, including comparisons against null.</summary>
     public Filter<TValue> NotEqualTo(TProperty value) => new(new Comparison(Projection, Relation.NotEqual, value));
 
+    /// <summary>Match the entire extracted value against a Java regular expression on the server.</summary>
+    /// <remarks>Java applies Pattern.matches to String.valueOf, including "null" for a null value.
+    /// The server compiles the original pattern when it evaluates the filter.</remarks>
+    public Filter<TValue> Matches(string pattern)
+    {
+        ArgumentNullException.ThrowIfNull(pattern);
+        return new(new Comparison(Projection, Relation.Matches, pattern));
+    }
+
     /// <summary>Match values strictly greater than the supplied bound.</summary>
     public Filter<TValue> GreaterThan(TProperty value) => Compare(Relation.Greater, value);
 
@@ -95,7 +104,7 @@ public sealed class Filter<TValue>
 // Keep protocol and serializer dependencies in the adapters. Build a fresh
 // POF tree for each request, including the mutable page state of LimitFilter.
 internal readonly record struct Projection(string? Name);
-internal enum Relation { Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual }
+internal enum Relation { Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual, Matches }
 internal abstract record FilterDefinition
 {
     internal sealed record MatchAll : FilterDefinition;
