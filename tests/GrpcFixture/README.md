@@ -6,7 +6,15 @@ CI runs this fixture on Linux, macOS and Windows. Run it locally from the reposi
 python3 tests/scripts/test-grpc-cache.py
 ```
 
-The script uses the active YY.MM release and the snapshot at the end of the [CE release matrix](../scripts/coherence-releases.py). For each exact Maven version, it instruments both generations of the Java model, generates C# from the older generation and starts a single Java member with two proxies over the same POF-backed data. It runs both .NET targets, asks the newer Java model to read the result and stops the member. The six-line Extend matrix runs independently.
+The script uses the exact versions in the [CE release matrix](../scripts/coherence-releases.py). It checks the stable versions against [gRPC proxy metadata](https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence-grpc-proxy/maven-metadata.xml). Missing metadata, a change in artifact availability or a failed server start fails the test.
+
+| CE line | Expected result on each .NET runtime |
+| --- | --- |
+| 14.1.1.0.x | No matching proxy artifact. Start the exact core release with gRPC enabled. Write via Extend, require gRPC `Unavailable` without fallback, then read and remove the mapping via Extend. |
+| 14.1.2.0.x and 15.1.1.0.x | Negotiate CacheService v1 from the client's ordinary v1–2 offer. Verify that a typed continuous aggregation is rejected and the cache remains ready and readable. |
+| 26.1.0.0.x, active YY.MM and mainline snapshot | Negotiate v2. Check maintained count and sum against Extend and force a second stream to v1 to verify the version gate. |
+
+For each release with a proxy, the fixture instruments both Java model generations, generates C# from the older one and starts a Java member with both proxies over the same POF data. It runs the migration sample and package consumers on both runtimes, verifies the edits with the newer Java model and starts a separate member for mutual TLS and recovery. The six-line Extend suite runs independently.
 
 ## Packaged applications
 
@@ -33,11 +41,11 @@ The [stock update example](../ProviderConsumer/Stock.cs) compiles against the sh
 
 * Process duplicate and missing keys in one request, including null and composite results. Race batches across both providers, check errors on mixed data and cancel a dispatched batch with its reply held.
 * Return an immediate HTTP 401 from an in-process handler. Verify that connection startup preserves the gRPC authentication status even if the response arrives before the first write.
-* Negotiate `CacheService` version 2, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
+* Negotiate the expected `CacheService` version, acknowledge heartbeats and check errors for an unsupported protocol, version or operation and an invalid cache ID. Confirm an unavailable gRPC endpoint fails even when Extend is available.
 * Create an ordered index, run bounded filtered queries and one-shot aggregates, and scan the same mappings on both transports. Check stored nulls, overflow and index updates.
 * Seed one key per partition from each provider. Query from the other provider and check selected partition IDs, overflow, a stored null, count and sum across 64-bit mask boundaries.
 * Put one entry in each of the fixture's 257 partitions and scan in groups of 31, limiting each wire transfer to 200 rows. The gRPC cookie must identify the cache. The Java proxy may omit the cache ID on subsequent map rows for that request.
-* Verify continuous count and sum with both providers. Negotiate a separate version 1 stream and check that it rejects continuous aggregation locally while readiness still works.
+* Verify continuous count and sum with both providers on v2. Negotiate a separate version 1 stream and check that it rejects continuous aggregation locally while readiness still works.
 * Exchange mappings through classic Extend, typed Extend and gRPC. Check absence, stored null, remove, concurrent request correlation, release and independent session disposal.
 * Watch an ordered server-filtered query in each direction. Check initial membership, entry, reordering, departure and deletion, then verify that truncation terminates the view and a fresh enumeration rebuilds it.
 * Opt in to query view recovery and verify automatic rebuild after truncate, listener isolation and terminal destruction in both directions. Hold the replacement gRPC handshake after a lost write reply and verify that the view withholds stale results until it sees the independent client's update.
@@ -61,4 +69,4 @@ The [provider's protocol directory](../../src/Coherence.Client.Grpc/Protocol) co
 * `common_messages_v1.proto`
 * `cache_service_messages_v1.proto`
 
-When updating, copy all four from one revision, update the link above and keep the upstream license headers. The local edits set `option csharp_namespace = "Oracle.Coherence.Client.Grpc.Protocol";`, remove unused imports and strip trailing whitespace. Keep the wire package, field numbers and service names intact. Building the provider regenerates internal C# bindings under `obj` with Grpc.Tools. Run the script above against both server versions before committing an update.
+When updating, copy all four from one revision, update the link above and keep the upstream license headers. The local edits set `option csharp_namespace = "Oracle.Coherence.Client.Grpc.Protocol";`, remove unused imports and strip trailing whitespace. Keep the wire package, field numbers and service names intact. Building the provider regenerates internal C# bindings under `obj` with Grpc.Tools. Run the script above against the full release matrix before committing an update.
