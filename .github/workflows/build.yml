@@ -248,7 +248,7 @@ jobs:
     name: gRPC and Extend interoperability on ${{ matrix.os }}
     needs: resolve-releases
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -266,7 +266,7 @@ jobs:
       with:
         distribution: 'oracle'
         java-version: '21'
-    - name: Run gRPC and Extend interoperability on .NET 10 and 11
+    - name: Run gRPC and Extend interoperability across CE lines on .NET 10 and 11
       env:
         COHERENCE_RELEASES: ${{ needs.resolve-releases.outputs.releases }}
       shell: pwsh

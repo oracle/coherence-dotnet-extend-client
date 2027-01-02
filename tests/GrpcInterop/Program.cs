@@ -30,13 +30,38 @@ if (args is ["tls", var certs])
     return;
 }
 
+var endpoint = new UriBuilder(Uri.UriSchemeHttp, IPAddress.Loopback.ToString(), 18846).Uri;
+const string path = "tests/GrpcInterop/extend.xml";
+if (args is ["no-grpc-proxy"])
+{
+    // The resolver checked that this release has no published gRPC proxy.
+    // Prove the same member is live before and after the failed connection.
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var token = deadline.Token;
+    await using var session = await Coherence.CreateBuilder().UseExtend(path).ConnectAsync(token);
+    var cache = await session.GetCacheAsync<string, string>("grpc-proof", token);
+    string key = Guid.NewGuid().ToString();
+    await cache.PutAsync(key, "extend", token);
+    try
+    {
+        await using var unexpected = await Coherence.CreateBuilder().UseGrpc(endpoint).ConnectAsync(token);
+        throw new InvalidDataException("A server without the gRPC proxy accepted a gRPC connection.");
+    }
+    catch (RpcException e) when (e.StatusCode == StatusCode.Unavailable)
+    {
+        Check((await cache.GetAsync(key, token)).Value == "extend", "The Extend control lost its mapping.");
+        await cache.RemoveAsync(key, token);
+        Console.WriteLine("Verified unavailable gRPC without fallback and a live Extend cache.");
+    }
+    return;
+}
+
 FragmentFrames.Verify();
 if (args is ["fragment-frames"])
 {
     return;
 }
 
-var endpoint = new UriBuilder(Uri.UriSchemeHttp, IPAddress.Loopback.ToString(), 18846).Uri;
 try
 {
     Coherence.CreateBuilder().UseGrpc(endpoint, o => o.ConfigureTls = _ => { });
@@ -47,14 +72,20 @@ catch (ArgumentException e) when (e.ParamName == "endpoint")
     Console.WriteLine("Rejected TLS options on a plaintext endpoint.");
 }
 
-var path = "tests/GrpcInterop/extend.xml";
+int expectedVersion = args switch
+{
+    [_, _, "1"] => 1,
+    [_, _, "2"] or [_, _] => 2,
+    _ => throw new ArgumentException("Expected input, output and CacheService version (1 or 2).")
+};
 var init = GrpcProvider.CreateInit("", TimeSpan.FromSeconds(1));
 var timeout = TimeSpan.FromSeconds(10);
 await ImmediateRejection.VerifyAsync(endpoint, init, timeout);
 await using (var connection = await GrpcConnection.ConnectAsync(endpoint, init, timeout, default))
 {
     var info = connection.Negotiated;
-    Check(info.ProtocolVersion == 2 && !info.Uuid.IsEmpty, "Invalid negotiation");
+    Check(info.ProtocolVersion == expectedVersion && !info.Uuid.IsEmpty,
+        $"Expected CacheService v{expectedVersion} with a UUID, negotiated v{info.ProtocolVersion} on {info.Version}.");
     Console.WriteLine($"{Environment.Version} negotiated CacheService {info.ProtocolVersion} with CE {info.Version}");
     try
     {
@@ -190,7 +221,7 @@ try
             await CheckBatchAsync(grpc, extend);
             await CheckConditionalAsync(extend, grpc);
             await CheckConditionalAsync(grpc, extend);
-            await CheckAggregationAsync(grpc, extend);
+            await CheckAggregationAsync(grpc, extend, expectedVersion);
             await Tangosol.Client.ProcessorChecks.VerifyAsync(extend, grpc);
             Console.WriteLine("Verified single-key POF processors across providers.");
             await Tangosol.Client.ProcessorChecks.VerifyBatchAsync(extend, grpc);
@@ -241,7 +272,7 @@ finally
     CacheFactory.Shutdown();
 }
 
-static async Task CheckAggregationAsync(ICoherenceSession grpc, ICoherenceSession extend)
+static async Task CheckAggregationAsync(ICoherenceSession grpc, ICoherenceSession extend, int version)
 {
     string name = $"grpc-aggregate-{Guid.NewGuid():N}";
     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -249,6 +280,22 @@ static async Task CheckAggregationAsync(ICoherenceSession grpc, ICoherenceSessio
     var cache = await grpc.GetCacheAsync<int, long>(name, token);
     var peer = await extend.GetCacheAsync<int, long>(name, token);
     await peer.PutAsync(1, 10, token);
+    if (version == 1)
+    {
+        try
+        {
+            await using var unexpected = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count(), token);
+            throw new InvalidDataException("A v1 cache accepted a continuous aggregation.");
+        }
+        catch (NotSupportedException)
+        {
+            Check(await cache.IsReadyAsync(token) && (await cache.GetAsync(1, token)).Value == 10,
+                "The v1 cache became unusable after rejecting continuous aggregation.");
+            await cache.RemoveAsync(1, token);
+            Console.WriteLine("Verified typed CacheService v1 rejection with readiness and cache access intact.");
+            return;
+        }
+    }
     await using var count = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.Count(), token);
     await using var sum = await cache.RegisterContinuousAggregationAsync(ContinuousAggregations.LongSum(), token);
     try

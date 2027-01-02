@@ -19,15 +19,15 @@ The [release resolver](../tests/scripts/coherence-releases.py) selects the lates
 
 | CE line | Extend CacheService / NamedCache | Extend readiness | Extend W3C trace fields | Extend continuous count and sum | gRPC CacheService in CI |
 | --- | --- | --- | --- | --- | --- |
-| 14.1.1.0.x | 1 / 10 | Unavailable | Omitted | Unavailable | Unqualified |
-| 15.1.1.0.x | 2 / 12 | Available | Available | Unavailable | Unqualified |
-| 14.1.2.0.x | 1 / 11 | Available | Omitted | Unavailable | Unqualified |
-| 26.1.0.0.x | 2 / 13 | Available | Available | Eligible | Unqualified |
+| 14.1.1.0.x | 1 / 10 | Unavailable | Omitted | Unavailable | No published proxy |
+| 15.1.1.0.x | 2 / 12 | Available | Available | Unavailable | v1 |
+| 14.1.2.0.x | 1 / 11 | Available | Omitted | Unavailable | v1 |
+| 26.1.0.0.x | 2 / 13 | Available | Available | Eligible | v2 plus a v1 probe |
 | 26.10 and patches | 2 / 13 | Available | Available | Eligible | v2 plus a v1 probe |
 | 27.01-SNAPSHOT | 2 / 13 | Available | Available | Eligible | v2 plus a v1 probe |
 
 - **Extend** runs the two-server integration suite against all six lines. Even the oldest line exercises real cache operations. The table shows protocol levels for these Java fixtures. The [readiness](../tests/Coherence.Tests/Client/CacheReadinessTests.cs) and [continuous aggregation](../tests/Coherence.Tests/Client/ContinuousAggregationTests.cs) tests log the actual NamedCache version and assert rejection below each minimum.
-- **gRPC** uses the bidirectional `ProxyService.subChannel` with CacheService v1–2. The [interoperability fixture](../tests/GrpcFixture/README.md) checks v2 on the active stable line and the snapshot. It forces a separate v1 stream on those same servers to verify readiness and rejection of continuous aggregation. The older four lines have no gRPC fixture coverage here. No claim is made about their gRPC services or the legacy v0 API.
+- **gRPC** uses the bidirectional `ProxyService.subChannel`. The [interoperability fixture](../tests/GrpcFixture/README.md) offers CacheService v1–2. It checks readiness and rejection of continuous aggregation on v1, plus continuous count and sum on v2. It also pins a separate v1 stream on v2 servers. For 14.1.1, CI verifies that Maven Central has no matching `coherence-grpc-proxy`, checks that a gRPC connection fails without fallback and exercises Extend on the same member. The legacy gRPC v0 API is outside this profile.
 - **Readiness** uses Extend NamedCache v11 request 61 or gRPC CacheService v1 operation 9. A supported call may return false when storage is unavailable. An older Extend proxy raises `NotSupportedException`. A transport failure remains an error.
 - **Tracing** carries W3C activity context on Extend CacheService v2 and NamedCache v12 messages. Older contracts omit it. The [Java trace correlation check](../tests/scripts/test-extend-tracing.py) runs on the active stable line and the snapshot. This preview has no equivalent gRPC trace carrier.
 - **Continuous aggregation** requires Extend NamedCache v13 request 62 or gRPC CacheService v2 operation 29. Eligible storage members are also required. Identical definitions share a cluster-wide registration. Disposing a handle is local. Only the owner should use `RemoveAsync`. A reconnect can query a surviving registration and never silently recreates it.
