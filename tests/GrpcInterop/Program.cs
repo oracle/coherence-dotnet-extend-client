@@ -30,6 +30,12 @@ if (args is ["tls", var certs])
     return;
 }
 
+FragmentFrames.Verify();
+if (args is ["fragment-frames"])
+{
+    return;
+}
+
 var endpoint = new UriBuilder(Uri.UriSchemeHttp, IPAddress.Loopback.ToString(), 18846).Uri;
 try
 {

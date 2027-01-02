@@ -57,4 +57,6 @@ mvn -q -s .mvn/settings.xml -Drevision=26.10 package org.apache.maven.plugins:ma
 java -cp "target/classes:$(cat target/fixture-classpath.txt)" ../scripts/FragmentVectors.java
 ```
 
+Append `typed` to the Java command to reproduce the guarded processor and single result in [FragmentFrames](../GrpcInterop/FragmentFrames.cs). The gRPC interoperability suite checks those frames, including malformed, incomplete and incorrectly typed replies, on .NET 10 and 11. To repeat the checks offline after the interoperability build, run `dotnet tests/GrpcInterop/bin/Release/net10.0/GrpcInterop.dll fragment-frames` from the repository root. Substitute `net11.0` to check the other runtime.
+
 The regular CI suites also invoke the projection against Java on each supported line. On CE 14.1.1.0.x they verify a local rejection and continued use of the same channel because that line lacks the fragment POF types.
