@@ -11,16 +11,24 @@ using Microsoft.CodeAnalysis.CSharp;
 using Oracle.Coherence.Tools.ClientApi;
 
 string[] packages = ["Coherence.Client", "Coherence.Client.Extend", "Coherence.Client.Grpc", "Coherence.Pof"];
+if (args.Length != 0 && args is not ["--package-lib", _, _])
+{
+    await Console.Error.WriteLineAsync("Usage: ClientApi [--package-lib <extracted lib directory> <output directory>]");
+    return 1;
+}
+
 try
 {
-    var output = Directory.CreateDirectory("artifacts/client-api");
+    var output = Directory.CreateDirectory(args.Length == 0 ? "artifacts/client-api" : args[2]);
     var paths = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
         ?? throw new InvalidDataException("The runtime did not supply the platform assemblies.");
     var platform = paths.Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)).ToList();
 
     foreach (var framework in new[] { "net10.0", "net11.0" })
     {
-        string Binary(string name) => Path.GetFullPath($"src/{name}/bin/Release/{framework}/{name}.dll");
+        string Binary(string name) => Path.GetFullPath(args.Length == 0
+            ? $"src/{name}/bin/Release/{framework}/{name}.dll"
+            : Path.Combine(args[1], framework, name + ".dll"));
         var references = packages.ToDictionary(name => name, name => MetadataReference.CreateFromFile(Binary(name)));
         var compilation = CSharpCompilation.Create("ApiReference", references: platform.Concat(references.Values)
             .Append(MetadataReference.CreateFromFile(Binary("Coherence"))));

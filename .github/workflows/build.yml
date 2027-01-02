@@ -82,6 +82,43 @@ jobs:
           python3 tests/scripts/test-classic-packages.py
         }
 
+  client-api:
+    name: Check and bundle the typed API reference
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        # Pin source links to the contributor's commit instead of a temporary merge.
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        persist-credentials: false
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.x
+          11.x
+    - name: Install the offline renderer
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pandoc
+    - name: Compare packaged and compiled APIs and check the offline preview
+      id: preview
+      run: |
+        dotnet build src/Coherence.Client.Extend -c Release
+        dotnet build src/Coherence.Client.Grpc -c Release
+        dotnet run --project tools/client-api -c Release
+        python3 tools/client-api/preview.py
+        python3 tools/client-api/test_preview.py
+        echo "version=$(jq -r .version artifacts/client-api/preview/checks.json)" >> "$GITHUB_OUTPUT"
+    - name: Upload the offline API preview
+      uses: actions/upload-artifact@v7
+      with:
+        name: client-api-${{ steps.preview.outputs.version }}-${{ github.event.pull_request.head.sha || github.sha }}
+        path: artifacts/client-api/preview/
+        if-no-files-found: error
+
   extend-readiness:
     name: Extend lifecycle and tracing on ${{ matrix.os }}
     needs: resolve-releases
